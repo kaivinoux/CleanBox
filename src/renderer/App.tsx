@@ -85,7 +85,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 p-3 sm:p-4 lg:p-6 pb-24 lg:pb-6">
-      <div className="max-w-7xl mx-auto space-y-4">
+      <div className="max-w-[1440px] mx-auto space-y-4">
         {/* Top Header */}
         <header className="bg-slate-900 border border-slate-800 rounded-2xl px-5 py-4 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -166,9 +166,9 @@ export default function App() {
         )}
 
         {/* Main Body */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div className="flex flex-col lg:flex-row items-start gap-4">
           {/* Sidebar */}
-          <aside className="lg:col-span-3 space-y-4">
+          <aside className="w-full lg:w-64 xl:w-72 shrink-0 space-y-4">
             <nav className="hidden lg:block bg-slate-900 border border-slate-800 rounded-2xl p-2 space-y-1 text-xs font-medium">
               <button
                 type="button"
@@ -335,7 +335,7 @@ export default function App() {
           </aside>
 
           {/* Main Tab Content */}
-          <main className="lg:col-span-9">
+          <main className="w-full flex-1 min-w-0">
             {tab === "apps" && (
               <AppsTableView
                 apps={apps}

@@ -331,6 +331,33 @@ export function isSafeFolderMatch(
   return false;
 }
 
+/**
+ * Removes ambiguous shared vendor data folders (e.g., "NVIDIA" or "Adobe" in AppData/ProgramData)
+ * when multiple distinct apps match the same parent vendor folder, preventing inflated sizes
+ * and accidental deletion of shared vendor caches when uninstalling a single sub-component.
+ */
+export function filterSharedVendorDataDirs<
+  T extends { name: string; matchedDataDirs: string[] },
+>(items: T[]): void {
+  const claimCounts = new Map<string, number>();
+  for (const item of items) {
+    for (const dir of item.matchedDataDirs) {
+      const norm = normalizeWinPath(dir);
+      claimCounts.set(norm, (claimCounts.get(norm) ?? 0) + 1);
+    }
+  }
+
+  for (const item of items) {
+    const appToken = normalizeMatchToken(item.name);
+    item.matchedDataDirs = item.matchedDataDirs.filter((dir) => {
+      const count = claimCounts.get(normalizeWinPath(dir)) ?? 0;
+      if (count <= 1) return true;
+      const folderToken = normalizeMatchToken(path.win32.basename(dir));
+      return folderToken === appToken;
+    });
+  }
+}
+
 const SYSTEM_PATTERNS: Array<{ re: RegExp; noteKey: string }> = [
   { re: /visual c\+\+.*(redistributable|runtime)/i, noteKey: "note_vcredist" },
   { re: /microsoft \.net (runtime|desktop runtime|sdk|core|framework)/i, noteKey: "note_dotnet" },

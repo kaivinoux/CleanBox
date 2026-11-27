@@ -7,6 +7,7 @@ import {
   classifyAppSafety,
   extractDriveLetter,
   extractMsiProductCode,
+  filterSharedVendorDataDirs,
   isGenericSystemDir,
   isSafeFolderMatch,
   normalizeWinPath,
@@ -493,6 +494,8 @@ export async function scanWindowsPc(
       matchedDataDirs,
     });
   }
+
+  filterSharedVendorDataDirs(pendingApps);
 
   // Collect all unique directories to walk for apps + orphan candidates
   const claimedPaths = new Set<string>();

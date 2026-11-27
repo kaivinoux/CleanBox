@@ -212,17 +212,16 @@ export function AppsTableView({
           {!scanning && <p className="text-xs text-slate-400">{t.table.emptyBody}</p>}
         </div>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
+        <div className="w-full">
+          <table className="w-full table-fixed text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-slate-800 text-slate-400">
                 <th className="py-2.5 pr-3 font-medium">{t.table.app}</th>
-                <th className="py-2.5 px-2 font-medium hidden sm:table-cell">{t.table.source}</th>
-                <th className="py-2.5 px-2 font-medium hidden md:table-cell">{t.table.drive}</th>
-                <th className="py-2.5 px-2 font-medium text-right">{t.table.size}</th>
-                <th className="py-2.5 px-2 font-medium hidden xl:table-cell">{t.table.activity}</th>
-                <th className="py-2.5 px-2 font-medium hidden lg:table-cell">{t.table.safety}</th>
-                <th className="py-2.5 pl-2 font-medium text-right">{t.table.actions}</th>
+                <th className="py-2.5 px-2 font-medium w-20 hidden sm:table-cell">{t.table.source}</th>
+                <th className="py-2.5 px-2 font-medium w-16 hidden md:table-cell">{t.table.drive}</th>
+                <th className="py-2.5 px-2 font-medium w-40 text-right">{t.table.size}</th>
+                <th className="py-2.5 px-2 font-medium w-32 hidden lg:table-cell">{t.table.safety}</th>
+                <th className="py-2.5 pl-2 font-medium w-48 text-right">{t.table.actions}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/70">
@@ -255,16 +254,22 @@ export function AppsTableView({
                             cls: "bg-slate-900 text-slate-500 border-slate-800",
                           };
 
+                const dateLabel = app.lastActivityIso
+                  ? new Date(app.lastActivityIso).toLocaleDateString(locale)
+                  : app.installDate
+                    ? new Date(app.installDate).toLocaleDateString(locale)
+                    : null;
+
                 return (
                   <tr
                     key={app.id}
                     className="hover:bg-slate-950/70 transition-colors"
                   >
-                    <td className="py-2.5 pr-3 max-w-[280px]">
+                    <td className="py-2.5 pr-3 min-w-0">
                       <button
                         type="button"
                         onClick={() => onInspectApp(app)}
-                        className="text-left group cursor-pointer w-full"
+                        className="text-left group cursor-pointer w-full min-w-0 block"
                       >
                         <div className="font-semibold text-slate-100 group-hover:text-sky-400 truncate">
                           {app.name}
@@ -272,6 +277,7 @@ export function AppsTableView({
                         <div className="text-[11px] text-slate-400 truncate">
                           {app.publisher || t.table.unknownPublisher}
                           {app.version ? ` · v${app.version}` : ""}
+                          {dateLabel ? ` · ${dateLabel}` : ""}
                         </div>
                         {app.installLocation && (
                           <div className="text-[10px] font-mono text-slate-500 truncate mt-0.5">
@@ -281,13 +287,13 @@ export function AppsTableView({
                       </button>
                     </td>
 
-                    <td className="py-2.5 px-2 hidden sm:table-cell">
+                    <td className="py-2.5 px-2 hidden sm:table-cell whitespace-nowrap">
                       <span className="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 text-slate-300 text-[11px]">
                         {sourceBadgeLabel(app.source)}
                       </span>
                     </td>
 
-                    <td className="py-2.5 px-2 hidden md:table-cell">
+                    <td className="py-2.5 px-2 hidden md:table-cell whitespace-nowrap">
                       {app.drive ? (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 text-sky-300 font-medium">
                           <HardDrive className="w-3 h-3" />
@@ -310,7 +316,7 @@ export function AppsTableView({
                         </span>
                       </div>
                       {app.appDataSizeBytes > 0 && (
-                        <div className="text-[10px] text-slate-400 tabular-nums mt-0.5">
+                        <div className="text-[10px] text-slate-400 tabular-nums mt-0.5 truncate">
                           {formatMessage(t.table.diskBreakdown, {
                             disk: formatBytesLocalized(
                               app.diskSizeBytes ?? app.reportedSizeBytes,
@@ -322,14 +328,6 @@ export function AppsTableView({
                       )}
                     </td>
 
-                    <td className="py-2.5 px-2 hidden xl:table-cell text-slate-400 tabular-nums whitespace-nowrap">
-                      {app.lastActivityIso
-                        ? new Date(app.lastActivityIso).toLocaleDateString(locale)
-                        : app.installDate
-                          ? new Date(app.installDate).toLocaleDateString(locale)
-                          : "—"}
-                    </td>
-
                     <td className="py-2.5 px-2 hidden lg:table-cell whitespace-nowrap">
                       <span
                         className={`px-2 py-0.5 rounded-md border text-[11px] ${safetyStyle}`}
@@ -339,7 +337,7 @@ export function AppsTableView({
                     </td>
 
                     <td className="py-2.5 pl-2 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
+                      <div className="inline-flex items-center justify-end gap-1.5">
                         {app.installLocation && (
                           <button
                             type="button"
@@ -347,7 +345,7 @@ export function AppsTableView({
                             onClick={() =>
                               window.cleanbox.system.openFolder(app.installLocation!)
                             }
-                            className="p-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-slate-300 cursor-pointer"
+                            className="p-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-slate-300 shrink-0 cursor-pointer"
                           >
                             <FolderOpen className="w-3.5 h-3.5 text-sky-400" />
                           </button>
@@ -356,7 +354,7 @@ export function AppsTableView({
                           type="button"
                           title={t.table.detailsBtn}
                           onClick={() => onInspectApp(app)}
-                          className="p-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-slate-300 cursor-pointer"
+                          className="p-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-slate-300 shrink-0 cursor-pointer"
                         >
                           <Info className="w-3.5 h-3.5 text-slate-300" />
                         </button>
@@ -364,10 +362,10 @@ export function AppsTableView({
                           <button
                             type="button"
                             onClick={() => onUninstallApp(app, "interactive")}
-                            className="px-2.5 py-1.5 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white font-medium inline-flex items-center gap-1 cursor-pointer"
+                            className="px-2.5 py-1.5 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white font-medium inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span className="hidden sm:inline">{t.table.uninstallBtn}</span>
+                            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>{t.table.uninstallBtn}</span>
                           </button>
                         )}
                       </div>

@@ -4,6 +4,7 @@ import {
   extractDriveLetter,
   extractExecutablePath,
   extractMsiProductCode,
+  filterSharedVendorDataDirs,
   isGenericSystemDir,
   isSafeFolderMatch,
   parseWindowsInstallDate,
@@ -101,5 +102,17 @@ describe("appClassifier", () => {
     expect(
       classifyAppSafety("Krita (x64)", "Krita Foundation", false, "win32").safetyLevel,
     ).toBe("safe");
+  });
+
+  it("drops shared vendor data folders claimed by multiple sub-components", () => {
+    const items = [
+      { name: "NVIDIA FrameView SDK", matchedDataDirs: ["C:\\ProgramData\\NVIDIA"] },
+      { name: "NVIDIA ShadowPlay", matchedDataDirs: ["C:\\ProgramData\\NVIDIA"] },
+      { name: "Discord", matchedDataDirs: ["C:\\Users\\kevin\\AppData\\Roaming\\Discord"] },
+    ];
+    filterSharedVendorDataDirs(items);
+    expect(items[0].matchedDataDirs).toEqual([]);
+    expect(items[1].matchedDataDirs).toEqual([]);
+    expect(items[2].matchedDataDirs).toEqual(["C:\\Users\\kevin\\AppData\\Roaming\\Discord"]);
   });
 });
