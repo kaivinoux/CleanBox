@@ -53,4 +53,29 @@ describe("sizeWalker", () => {
     expect(map.get(tmpA.toLowerCase())?.sizeBytes).toBe(4096);
     expect(map.get(tmpB.toLowerCase())?.sizeBytes).toBe(8192);
   });
+
+  it("handles hundreds of long paths without hitting ENAMETOOLONG", async () => {
+    const tmpRoot = await fs.promises.mkdtemp(
+      path.join(os.tmpdir(), "cleanbox-many-paths-test-"),
+    );
+    tempDirs.push(tmpRoot);
+
+    const sampleDir = path.join(tmpRoot, "real_folder");
+    await fs.promises.mkdir(sampleDir, { recursive: true });
+    await fs.promises.writeFile(path.join(sampleDir, "data.bin"), Buffer.alloc(2048, 3));
+
+    const longPaths = [sampleDir];
+    for (let i = 0; i < 400; i += 1) {
+      longPaths.push(
+        path.join(
+          tmpRoot,
+          `very_long_application_directory_name_segment_${i}_1234567890abcdef`,
+        ),
+      );
+    }
+
+    const map = await measureDirectoriesBatch(longPaths);
+    expect(map.get(sampleDir.toLowerCase())?.sizeBytes).toBe(2048);
+    expect(map.size).toBe(longPaths.length);
+  });
 });

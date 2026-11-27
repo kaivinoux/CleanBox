@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 export interface DirectoryWalkStats {
@@ -108,7 +110,7 @@ export async function walkDirectoryStats(
   };
 }
 
-function buildDotNetBatchWalkerScript(pathsBase64: string, maxDepth: number, maxFiles: number): string {
+function buildDotNetBatchWalkerScript(maxDepth: number, maxFiles: number): string {
   return `
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'SilentlyContinue'
@@ -187,10 +189,12 @@ public static class CleanBoxFastWalker {
 '@
 
 Add-Type -TypeDefinition $code -Language CSharp
-$rawText = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${pathsBase64}'))
-[string[]]$targets = @($rawText -split "\`r?\`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-if ($targets.Count -gt 0) {
-  [CleanBoxFastWalker]::WalkMany($targets, ${maxDepth}, ${maxFiles})
+$pathsFile = $env:CLEANBOX_PATHS_FILE
+if ($pathsFile -and (Test-Path -LiteralPath $pathsFile)) {
+  [string[]]$targets = @([System.IO.File]::ReadAllLines($pathsFile, [System.Text.Encoding]::UTF8) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+  if ($targets.Count -gt 0) {
+    [CleanBoxFastWalker]::WalkMany($targets, ${maxDepth}, ${maxFiles})
+  }
 }
 `.trim();
 }
@@ -222,29 +226,38 @@ export async function measureDirectoriesBatch(
 
   const maxDepth = options.maxDepth ?? 24;
   const maxFiles = options.maxFiles ?? 400_000;
-  const pathsBase64 = Buffer.from(uniquePaths.join("\n"), "utf8").toString("base64");
-  const script = buildDotNetBatchWalkerScript(pathsBase64, maxDepth, maxFiles);
+  const tmpPathsFile = path.join(
+    os.tmpdir(),
+    `cleanbox-paths-${process.pid}-${crypto.randomUUID()}.txt`,
+  );
+  await fs.promises.writeFile(tmpPathsFile, uniquePaths.join("\n"), "utf8");
+
+  const script = buildDotNetBatchWalkerScript(maxDepth, maxFiles);
   const encodedScript = Buffer.from(script, "utf16le").toString("base64");
 
-  const succeeded = await new Promise<boolean>((resolve) => {
-    const child = spawn(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodedScript],
-      { windowsHide: true },
-    );
+  let succeeded = false;
+  try {
+    succeeded = await new Promise<boolean>((resolve) => {
+      const child = spawn(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodedScript],
+        {
+          windowsHide: true,
+          env: {
+            ...process.env,
+            CLEANBOX_PATHS_FILE: tmpPathsFile,
+          },
+        },
+      );
 
-    let buffer = "";
-    let doneCount = 0;
+      let buffer = "";
+      let doneCount = 0;
 
-    child.stdout.on("data", (chunk: Buffer) => {
-      buffer += chunk.toString("utf8");
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? "";
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
+      const processLine = (rawLine: string) => {
+        const trimmed = rawLine.trim();
+        if (!trimmed) return;
         const parts = trimmed.split("|");
-        if (parts.length !== 5) continue;
+        if (parts.length !== 5) return;
         try {
           const decodedPath = Buffer.from(parts[0], "base64").toString("utf8");
           results.set(decodedPath.toLowerCase(), {
@@ -258,14 +271,32 @@ export async function measureDirectoriesBatch(
         } catch {
           // Ignore malformed output line
         }
-      }
-    });
+      };
 
-    child.on("error", () => resolve(false));
-    child.on("close", (code) => {
-      resolve(code === 0 && results.size > 0);
+      child.stdout.on("data", (chunk: Buffer) => {
+        buffer += chunk.toString("utf8");
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          processLine(line);
+        }
+      });
+
+      child.stdout.on("end", () => {
+        if (buffer.trim()) {
+          processLine(buffer);
+          buffer = "";
+        }
+      });
+
+      child.on("error", () => resolve(false));
+      child.on("close", (code) => {
+        resolve(code === 0 && results.size > 0);
+      });
     });
-  });
+  } finally {
+    await fs.promises.unlink(tmpPathsFile).catch(() => {});
+  }
 
   if (!succeeded) {
     let done = 0;

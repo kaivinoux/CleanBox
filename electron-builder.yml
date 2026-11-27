@@ -1,7 +1,7 @@
 appId: com.iaforeveryone.cleanbox
 productName: IA For EveryOne — CleanBox
 directories:
-  output: release/v0.1.0
+  output: release/v0.1.1
   buildResources: build
 files:
   - dist/**

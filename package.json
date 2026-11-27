@@ -1,6 +1,6 @@
 {
   "name": "ia-for-everyone-cleanbox",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "IA For EveryOne — CleanBox : désinstalleur Windows 100 % local, sans pub, sans compte, sans télémétrie, avec calcul du poids réel et détection des restes.",
   "author": "kaivinoux",
   "license": "MIT",
