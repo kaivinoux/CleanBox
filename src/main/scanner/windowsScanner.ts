@@ -5,14 +5,19 @@ import path from "node:path";
 import { promisify } from "node:util";
 import {
   classifyAppSafety,
+  detectLauncherSourceFromRegistry,
   extractDriveLetter,
+  extractExecutablePath,
   extractMsiProductCode,
   filterSharedVendorDataDirs,
   isGenericSystemDir,
   isSafeFolderMatch,
+  markSharedInstallDirs,
+  matchStartupEntryToApp,
   normalizeWinPath,
   parseWindowsInstallDate,
   resolveCandidateInstallDirs,
+  type StartupEntry,
 } from "../../shared/appClassifier.js";
 import type {
   AppSource,
@@ -24,6 +29,7 @@ import type {
   ScanSummary,
   SizeAccuracy,
 } from "../../shared/types.js";
+import { discoverEpicGames, discoverRiotGames } from "./launcherScanner.js";
 import {
   listImmediateSubdirs,
   measureDirectoriesBatch,
@@ -66,10 +72,31 @@ interface RawDriveEntry {
   FreeSpace?: number | null;
 }
 
+interface RawStartupItem {
+  Name?: string | null;
+  Command?: string | null;
+  Source?: string | null;
+}
+
+interface RawGogEntry {
+  gameID?: string | null;
+  gameName?: string | null;
+  path?: string | null;
+  uninstallCommand?: string | null;
+}
+
+interface RawUbisoftEntry {
+  InstallDir?: string | null;
+  PSChildName?: string | null;
+}
+
 interface RawWindowsInventory {
   registry?: RawRegistryEntry[];
   appx?: RawAppxEntry[];
   drives?: RawDriveEntry[];
+  startup?: RawStartupItem[];
+  gog?: RawGogEntry[];
+  ubisoft?: RawUbisoftEntry[];
   steamPath?: string | null;
 }
 
@@ -190,6 +217,94 @@ foreach ($d in [System.IO.DriveInfo]::GetDrives()) {
   }
 }
 
+$disabledStartup = @{}
+foreach ($apPath in @(
+  'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run',
+  'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run',
+  'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run'
+)) {
+  $apItem = Get-ItemProperty -Path $apPath
+  if ($apItem) {
+    foreach ($prop in $apItem.PSObject.Properties) {
+      if ($prop.Name -match '^PS(Path|ParentPath|ChildName|Drive|Provider)$') { continue }
+      $bytes = $prop.Value -as [byte[]]
+      if ($bytes -and $bytes.Length -gt 0 -and ($bytes[0] % 2 -eq 1)) {
+        $disabledStartup[$prop.Name.ToLower()] = $true
+      }
+    }
+  }
+}
+
+$startupItems = @()
+$runSpecs = @(
+  @{ Path = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'; Label = 'HKCU Run' },
+  @{ Path = 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run'; Label = 'HKLM Run' },
+  @{ Path = 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run'; Label = 'HKLM Run32' }
+)
+foreach ($spec in $runSpecs) {
+  $runObj = Get-ItemProperty -Path $spec.Path
+  if ($runObj) {
+    foreach ($prop in $runObj.PSObject.Properties) {
+      if ($prop.Name -match '^PS(Path|ParentPath|ChildName|Drive|Provider)$') { continue }
+      if ($disabledStartup.ContainsKey($prop.Name.ToLower())) { continue }
+      $val = [string]$prop.Value
+      if ([string]::IsNullOrWhiteSpace($val)) { continue }
+      $startupItems += [PSCustomObject]@{
+        Name    = [string]$prop.Name
+        Command = $val
+        Source  = $spec.Label
+      }
+    }
+  }
+}
+
+$wsh = $null
+foreach ($startupDir in @(
+  [Environment]::GetFolderPath('Startup'),
+  [Environment]::GetFolderPath('CommonStartup')
+)) {
+  if ($startupDir -and (Test-Path -LiteralPath $startupDir)) {
+    $files = Get-ChildItem -LiteralPath $startupDir -File
+    foreach ($f in $files) {
+      if ($f.Name -ieq 'desktop.ini') { continue }
+      if ($disabledStartup.ContainsKey($f.Name.ToLower())) { continue }
+      $cmd = $f.FullName
+      if ($f.Extension -ieq '.lnk') {
+        if (-not $wsh) { $wsh = New-Object -ComObject WScript.Shell }
+        $sc = $wsh.CreateShortcut($f.FullName)
+        if ($sc -and $sc.TargetPath) { $cmd = $sc.TargetPath }
+      }
+      $startupItems += [PSCustomObject]@{
+        Name    = [System.IO.Path]::GetFileNameWithoutExtension($f.Name)
+        Command = [string]$cmd
+        Source  = 'Startup Folder'
+      }
+    }
+  }
+}
+
+$gogItems = @()
+foreach ($g in (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\WOW6432Node\\GOG.com\\Games\\*')) {
+  if ($g.gameName -and $g.path) {
+    $gogItems += [PSCustomObject]@{
+      gameID           = [string]$g.gameID
+      gameName         = [string]$g.gameName
+      path             = [string]$g.path
+      uninstallCommand = [string]$g.uninstallCommand
+    }
+  }
+}
+
+$ubisoftItems = @()
+foreach ($u in (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\WOW6432Node\\Ubisoft\\Launcher\\Installs\\*')) {
+  if ($u.InstallDir) {
+    $ubisoftItems += [PSCustomObject]@{
+      InstallDir  = [string]$u.InstallDir
+      PSChildName = [string]$u.PSChildName
+    }
+  }
+}
+
 $steamReg = Get-ItemProperty -Path 'HKCU:\\Software\\Valve\\Steam'
 if (-not $steamReg.SteamPath) {
   $steamReg = Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\WOW6432Node\\Valve\\Steam'
@@ -199,6 +314,9 @@ if (-not $steamReg.SteamPath) {
   registry  = $regItems
   appx      = $appxItems
   drives    = $drives
+  startup   = $startupItems
+  gog       = $gogItems
+  ubisoft   = $ubisoftItems
   steamPath = [string]$steamReg.SteamPath
 } | ConvertTo-Json -Depth 4 -Compress
 `.trim();
@@ -238,8 +356,8 @@ function getEnvDirs() {
 }
 
 /**
- * Performs a full 100% local scan of Windows applications, Store packages, Steam games,
- * real folder sizes, linked AppData folders, drives, and unlisted heavy folders.
+ * Performs a full 100% local scan of Windows applications, Store packages, game launchers
+ * (Steam, Epic Games, Riot, GOG, Ubisoft), startup entries, shared folders, and disk sizes.
  */
 export async function scanWindowsPc(
   onProgress?: (ev: ScanProgressEvent) => void,
@@ -259,23 +377,37 @@ export async function scanWindowsPc(
     phase: "registry",
     current: 5,
     total: 100,
-    message: "Reading Windows Registry, Microsoft Store, and drives...",
+    message: "Reading Windows Registry, Microsoft Store, startup items, and drives...",
   });
 
   const inventory = await fetchWindowsInventory();
   const rawReg = Array.isArray(inventory.registry) ? inventory.registry : [];
   const rawAppx = Array.isArray(inventory.appx) ? inventory.appx : [];
   const rawDrives = Array.isArray(inventory.drives) ? inventory.drives : [];
+  const rawStartup = Array.isArray(inventory.startup) ? inventory.startup : [];
+  const rawGog = Array.isArray(inventory.gog) ? inventory.gog : [];
+  const rawUbisoft = Array.isArray(inventory.ubisoft) ? inventory.ubisoft : [];
+
+  const startupEntries: StartupEntry[] = rawStartup
+    .filter((s) => s.Name && s.Command)
+    .map((s) => ({
+      name: String(s.Name).trim(),
+      command: String(s.Command).trim(),
+      exePath: extractExecutablePath(String(s.Command)),
+      source: String(s.Source || "Run"),
+    }));
 
   onProgress?.({
     phase: "steam",
     current: 20,
     total: 100,
-    message: "Checking local Steam libraries & pre-indexing program folders...",
+    message: "Checking local game launchers (Steam, Epic Games, Riot)...",
   });
 
   const [
     steamGames,
+    epicGames,
+    riotGames,
     pfSubdirs,
     pf86Subdirs,
     localProgSubdirs,
@@ -284,6 +416,8 @@ export async function scanWindowsPc(
     progDataSubdirs,
   ] = await Promise.all([
     discoverSteamGames(inventory.steamPath || null),
+    discoverEpicGames(envDirs.programData),
+    discoverRiotGames(envDirs.programData),
     listImmediateSubdirs(envDirs.programFiles),
     listImmediateSubdirs(envDirs.programFilesX86),
     envDirs.localPrograms ? listImmediateSubdirs(envDirs.localPrograms) : Promise.resolve([]),
@@ -294,6 +428,7 @@ export async function scanWindowsPc(
 
   const steamById = new Map(steamGames.map((g) => [g.appId, g]));
   const matchedSteamIds = new Set<string>();
+  const matchedInstallDirs = new Set<string>();
   const programDirPool = [...pfSubdirs, ...pf86Subdirs, ...localProgSubdirs];
 
   interface PendingApp {
@@ -304,6 +439,8 @@ export async function scanWindowsPc(
     source: AppSource;
     installLocation: string | null;
     installLocationSource: InstallLocationSource | null;
+    isSharedInstallDir: boolean;
+    sharedWithCount: number;
     uninstallString: string | null;
     quietUninstallString: string | null;
     appxFullName: string | null;
@@ -391,6 +528,20 @@ export async function scanWindowsPc(
       }
     }
 
+    const detectedLauncher = detectLauncherSourceFromRegistry(
+      name,
+      publisher,
+      uninstallString,
+      installLocation,
+    );
+    if (detectedLauncher) {
+      source = detectedLauncher;
+    }
+
+    if (installLocation) {
+      matchedInstallDirs.add(normalizeWinPath(installLocation));
+    }
+
     const matchedDataDirs: string[] = [];
     const seenData = new Set<string>();
     for (const dirEntry of [...roamingSubdirs, ...localSubdirs, ...progDataSubdirs]) {
@@ -415,6 +566,8 @@ export async function scanWindowsPc(
       source,
       installLocation,
       installLocationSource,
+      isSharedInstallDir: false,
+      sharedWithCount: 1,
       uninstallString,
       quietUninstallString,
       appxFullName: null,
@@ -429,8 +582,10 @@ export async function scanWindowsPc(
     });
   }
 
+  // Steam titles missing from Windows Uninstall Registry
   for (const game of steamGames) {
     if (matchedSteamIds.has(game.appId)) continue;
+    matchedInstallDirs.add(normalizeWinPath(game.installDir));
     pendingApps.push({
       id: makeAppId(`steam::${game.appId}`),
       name: game.name,
@@ -439,6 +594,8 @@ export async function scanWindowsPc(
       source: "steam",
       installLocation: game.installDir,
       installLocationSource: "steam_manifest",
+      isSharedInstallDir: false,
+      sharedWithCount: 1,
       uninstallString: `steam://uninstall/${game.appId}`,
       quietUninstallString: null,
       appxFullName: null,
@@ -453,6 +610,131 @@ export async function scanWindowsPc(
     });
   }
 
+  // Epic Games & Unreal Engine titles from local ProgramData manifests
+  for (const epic of epicGames) {
+    const normLoc = normalizeWinPath(epic.installLocation);
+    if (matchedInstallDirs.has(normLoc)) continue;
+    matchedInstallDirs.add(normLoc);
+    pendingApps.push({
+      id: makeAppId(`epic::${epic.installationGuid}`),
+      name: epic.displayName,
+      publisher: "Epic Games",
+      version: epic.appVersion,
+      source: "epic",
+      installLocation: epic.installLocation,
+      installLocationSource: "epic_manifest",
+      isSharedInstallDir: false,
+      sharedWithCount: 1,
+      uninstallString: epic.uninstallUri,
+      quietUninstallString: null,
+      appxFullName: null,
+      appxFamilyName: null,
+      registryKeyPath: null,
+      installDate: null,
+      reportedSizeBytes: epic.installSizeBytes,
+      steamLastUpdatedIso: null,
+      isSystemComponent: false,
+      nonRemovableStore: false,
+      matchedDataDirs: [],
+    });
+  }
+
+  // Riot Games titles from local RiotClientInstalls.json
+  for (const riot of riotGames) {
+    const normLoc = normalizeWinPath(riot.installLocation);
+    if (matchedInstallDirs.has(normLoc)) continue;
+    matchedInstallDirs.add(normLoc);
+    pendingApps.push({
+      id: makeAppId(`riot::${riot.id}`),
+      name: riot.displayName,
+      publisher: "Riot Games",
+      version: "",
+      source: "riot",
+      installLocation: riot.installLocation,
+      installLocationSource: "riot_manifest",
+      isSharedInstallDir: false,
+      sharedWithCount: 1,
+      uninstallString: riot.clientExePath
+        ? `"${riot.clientExePath}" --uninstall-product=${riot.id} --uninstall-patchline=live`
+        : null,
+      quietUninstallString: null,
+      appxFullName: null,
+      appxFamilyName: null,
+      registryKeyPath: null,
+      installDate: null,
+      reportedSizeBytes: null,
+      steamLastUpdatedIso: null,
+      isSystemComponent: false,
+      nonRemovableStore: false,
+      matchedDataDirs: [],
+    });
+  }
+
+  // GOG Galaxy titles from Registry
+  for (const gog of rawGog) {
+    const gPath = (gog.path || "").trim().replace(/\\+$/, "");
+    const gName = (gog.gameName || "").trim();
+    if (!gPath || !gName || !fs.existsSync(gPath)) continue;
+    const normLoc = normalizeWinPath(gPath);
+    if (matchedInstallDirs.has(normLoc)) continue;
+    matchedInstallDirs.add(normLoc);
+    pendingApps.push({
+      id: makeAppId(`gog::${gog.gameID || gName}`),
+      name: gName,
+      publisher: "GOG.com",
+      version: "",
+      source: "gog",
+      installLocation: gPath,
+      installLocationSource: "launcher_registry",
+      isSharedInstallDir: false,
+      sharedWithCount: 1,
+      uninstallString: (gog.uninstallCommand || "").trim() || null,
+      quietUninstallString: null,
+      appxFullName: null,
+      appxFamilyName: null,
+      registryKeyPath: null,
+      installDate: null,
+      reportedSizeBytes: null,
+      steamLastUpdatedIso: null,
+      isSystemComponent: false,
+      nonRemovableStore: false,
+      matchedDataDirs: [],
+    });
+  }
+
+  // Ubisoft Connect titles from Registry
+  for (const ubi of rawUbisoft) {
+    const uPath = (ubi.InstallDir || "").trim().replace(/\//g, "\\").replace(/\\+$/, "");
+    if (!uPath || !fs.existsSync(uPath)) continue;
+    const normLoc = normalizeWinPath(uPath);
+    if (matchedInstallDirs.has(normLoc)) continue;
+    matchedInstallDirs.add(normLoc);
+    const uName = path.win32.basename(uPath);
+    pendingApps.push({
+      id: makeAppId(`ubisoft::${ubi.PSChildName || uName}`),
+      name: uName,
+      publisher: "Ubisoft",
+      version: "",
+      source: "ubisoft",
+      installLocation: uPath,
+      installLocationSource: "launcher_registry",
+      isSharedInstallDir: false,
+      sharedWithCount: 1,
+      uninstallString: ubi.PSChildName ? `uplay://uninstall/${ubi.PSChildName}` : null,
+      quietUninstallString: null,
+      appxFullName: null,
+      appxFamilyName: null,
+      registryKeyPath: null,
+      installDate: null,
+      reportedSizeBytes: null,
+      steamLastUpdatedIso: null,
+      isSystemComponent: false,
+      nonRemovableStore: false,
+      matchedDataDirs: [],
+    });
+  }
+
+  // Microsoft Store / Appx packages
   const seenAppx = new Set<string>();
   for (const pkg of rawAppx) {
     const pkgFull = (pkg.PackageFullName || "").trim();
@@ -481,6 +763,8 @@ export async function scanWindowsPc(
       source: "store",
       installLocation: installLoc,
       installLocationSource: installLoc ? "appx_location" : null,
+      isSharedInstallDir: false,
+      sharedWithCount: 1,
       uninstallString: null,
       quietUninstallString: null,
       appxFullName: pkgFull,
@@ -496,6 +780,7 @@ export async function scanWindowsPc(
   }
 
   filterSharedVendorDataDirs(pendingApps);
+  markSharedInstallDirs(pendingApps);
 
   // Collect all unique directories to walk for apps + orphan candidates
   const claimedPaths = new Set<string>();
@@ -504,8 +789,6 @@ export async function scanWindowsPc(
 
   const queueAppWalkDir = (dir: string | null) => {
     if (!dir) return;
-    // Skip C:\Program Files\WindowsApps\* from deep walk when protected by TrustedInstaller;
-    // user data inside AppData\Local\Packages is still measured.
     if (/\\windowsapps\\/i.test(dir)) return;
     const norm = normalizeWinPath(dir);
     if (seenAppWalkDirs.has(norm)) return;
@@ -598,8 +881,6 @@ export async function scanWindowsPc(
   const getStats = (dir: string): DirectoryWalkStats | undefined =>
     walkResults.get(dir.toLowerCase());
 
-  // Compute total size of Steam game folders nested inside Steam client directory
-  // so the Steam client row doesn't double-count individually listed Steam games.
   const steamGamesByRoot = new Map<string, number>();
   for (const g of steamGames) {
     const gStats = getStats(g.installDir);
@@ -674,6 +955,8 @@ export async function scanWindowsPc(
       item.nonRemovableStore,
     );
 
+    const startupMatch = matchStartupEntryToApp(item, startupEntries);
+
     const canUninstall =
       item.source === "store"
         ? !item.nonRemovableStore && Boolean(item.appxFullName)
@@ -706,6 +989,10 @@ export async function scanWindowsPc(
       drive,
       installLocation: item.installLocation,
       installLocationSource: item.installLocationSource,
+      isSharedInstallDir: item.isSharedInstallDir,
+      sharedWithCount: item.sharedWithCount,
+      runsAtStartup: startupMatch !== null,
+      startupCommand: startupMatch ? startupMatch.command : null,
       uninstallString: item.uninstallString,
       quietUninstallString: item.quietUninstallString,
       appxFullName: item.appxFullName,
@@ -752,10 +1039,8 @@ export async function scanWindowsPc(
   }
   orphans.sort((a, b) => b.sizeBytes - a.sizeBytes);
 
-  // Sort apps largest first by default
   apps.sort((a, b) => (b.totalSizeBytes ?? -1) - (a.totalSizeBytes ?? -1));
 
-  // Avoid double-counting shared/identical or nested install locations in totals
   const sortedInstallLocations = apps
     .map((a) => (a.installLocation ? normalizeWinPath(a.installLocation) : null))
     .filter((p): p is string => Boolean(p));
@@ -782,8 +1067,6 @@ export async function scanWindowsPc(
     let contribution = app.totalSizeBytes;
     if (norm !== null) {
       if (seenCountedInstallDirs.has(norm)) {
-        // Shared parent install dir (e.g., multiple Adobe apps pointing to C:\Program Files\Adobe)
-        // only add unique AppData size once we already counted the shared install dir.
         contribution = app.appDataSizeBytes;
       } else {
         seenCountedInstallDirs.add(norm);
@@ -842,5 +1125,6 @@ export async function scanWindowsPc(
     durationMs: Date.now() - startedAt,
     recoveredSizeCount,
     totalMeasuredBytes,
+    fromCache: false,
   };
 }

@@ -25,6 +25,8 @@ describe("i18n", () => {
     const en = getMessages("en");
     expect(Object.keys(fr)).toEqual(Object.keys(en));
     expect(Object.keys(fr.notes)).toEqual(Object.keys(en.notes));
+    expect(Object.keys(fr.batch)).toEqual(Object.keys(en.batch));
+    expect(Object.keys(fr.locationSources)).toEqual(Object.keys(en.locationSources));
     expect(formatMessage(fr.uninstallModal.title, { name: "Krita" })).toBe(
       "Désinstaller Krita ?",
     );

@@ -40,8 +40,17 @@ function getProtectedBaseDirs(): string[] {
   ].filter(Boolean);
 }
 
+function isAllowedLauncherUninstallUri(raw: string): boolean {
+  return (
+    /^steam:\/\/uninstall\/\d+$/i.test(raw) ||
+    /^com\.epicgames\.launcher:\/\/apps\/[A-Za-z0-9%_.:-]+\?action=uninstall$/i.test(raw) ||
+    /^(uplay|upc):\/\/uninstall\/\d+$/i.test(raw)
+  );
+}
+
 /**
  * Checks whether known install & data directories for an app still exist on disk.
+ * Never flags a shared install directory used by sibling apps (e.g., C:\Program Files\Adobe).
  */
 export async function findLeftoversForApp(
   app: InstalledApp,
@@ -52,7 +61,11 @@ export async function findLeftoversForApp(
     kind: LeftoverCandidate["kind"];
   }> = [];
 
-  if (app.installLocation && !isGenericSystemDir(app.installLocation, protectedDirs)) {
+  if (
+    app.installLocation &&
+    !app.isSharedInstallDir &&
+    !isGenericSystemDir(app.installLocation, protectedDirs)
+  ) {
     candidates.push({ path: app.installLocation, kind: "install_dir" });
   }
 
@@ -90,6 +103,16 @@ export async function findLeftoversForApp(
   return out;
 }
 
+async function computeFreedByUninstaller(
+  app: InstalledApp,
+  leftovers: LeftoverCandidate[],
+): Promise<number> {
+  if (app.isSharedInstallDir || !app.diskSizeBytes) return 0;
+  const remainingInstall = leftovers.find((l) => l.kind === "install_dir");
+  const remainingBytes = remainingInstall ? remainingInstall.sizeBytes : 0;
+  return Math.max(0, app.diskSizeBytes - remainingBytes);
+}
+
 async function runStartProcess(
   filePath: string,
   args: string[],
@@ -119,7 +142,7 @@ Write-Output $proc.ExitCode
     const code = Number.parseInt(stdout.trim(), 10);
     const exitCode = Number.isFinite(code) ? code : 0;
     return {
-      ok: exitCode === 0 || exitCode === 3010, // 3010 = success, reboot requested
+      ok: exitCode === 0 || exitCode === 3010,
       exitCode,
       message: exitCode === 0 ? "Completed" : `Exited with code ${exitCode}`,
     };
@@ -145,6 +168,7 @@ export async function uninstallApplication(
       exitCode: null,
       message: "This application cannot be uninstalled automatically.",
       leftovers: [],
+      freedByUninstallerBytes: 0,
     };
   }
 
@@ -161,6 +185,7 @@ Remove-AppxPackage -Package '${escapePwshSingleQuoted(app.appxFullName)}'
         { windowsHide: true, timeout: 5 * 60 * 1000 },
       );
       const leftovers = await findLeftoversForApp(app);
+      const freedByUninstallerBytes = await computeFreedByUninstaller(app, leftovers);
       return {
         ok: true,
         appId: app.id,
@@ -169,6 +194,7 @@ Remove-AppxPackage -Package '${escapePwshSingleQuoted(app.appxFullName)}'
         exitCode: 0,
         message: "Microsoft Store package removed.",
         leftovers,
+        freedByUninstallerBytes,
       };
     } catch (err) {
       return {
@@ -179,22 +205,23 @@ Remove-AppxPackage -Package '${escapePwshSingleQuoted(app.appxFullName)}'
         exitCode: null,
         message: err instanceof Error ? err.message : String(err),
         leftovers: [],
+        freedByUninstallerBytes: 0,
       };
     }
   }
 
-  // 2. Steam game
-  const steamMatch = app.uninstallString?.match(/^steam:\/\/uninstall\/(\d+)$/i);
-  if (steamMatch) {
-    await shell.openExternal(`steam://uninstall/${steamMatch[1]}`);
+  // 2. Game launcher protocol URIs (Steam, Epic Games, Ubisoft)
+  if (app.uninstallString && isAllowedLauncherUninstallUri(app.uninstallString.trim())) {
+    await shell.openExternal(app.uninstallString.trim());
     return {
       ok: true,
       appId: app.id,
       appName: app.name,
-      mode: "steam",
+      mode: "launcher",
       exitCode: 0,
-      message: "Steam uninstall prompt opened in Steam client.",
+      message: "Launcher uninstall prompt opened in game client.",
       leftovers: [],
+      freedByUninstallerBytes: 0,
     };
   }
 
@@ -205,6 +232,9 @@ Remove-AppxPackage -Package '${escapePwshSingleQuoted(app.appxFullName)}'
       requestedMode === "quiet" ? ["/x", msiGuid, "/qn", "/norestart"] : ["/x", msiGuid];
     const res = await runStartProcess("msiexec.exe", args);
     const leftovers = res.ok ? await findLeftoversForApp(app) : [];
+    const freedByUninstallerBytes = res.ok
+      ? await computeFreedByUninstaller(app, leftovers)
+      : 0;
     return {
       ok: res.ok,
       appId: app.id,
@@ -213,6 +243,7 @@ Remove-AppxPackage -Package '${escapePwshSingleQuoted(app.appxFullName)}'
       exitCode: res.exitCode,
       message: res.message,
       leftovers,
+      freedByUninstallerBytes,
     };
   }
 
@@ -228,6 +259,7 @@ Remove-AppxPackage -Package '${escapePwshSingleQuoted(app.appxFullName)}'
       exitCode: null,
       message: "No uninstall command found.",
       leftovers: [],
+      freedByUninstallerBytes: 0,
     };
   }
 
@@ -241,11 +273,15 @@ Remove-AppxPackage -Package '${escapePwshSingleQuoted(app.appxFullName)}'
       exitCode: null,
       message: "Unable to parse uninstall command.",
       leftovers: [],
+      freedByUninstallerBytes: 0,
     };
   }
 
   const res = await runStartProcess(parsed.file, parsed.args);
   const leftovers = res.ok ? await findLeftoversForApp(app) : [];
+  const freedByUninstallerBytes = res.ok
+    ? await computeFreedByUninstaller(app, leftovers)
+    : 0;
 
   return {
     ok: res.ok,
@@ -255,6 +291,7 @@ Remove-AppxPackage -Package '${escapePwshSingleQuoted(app.appxFullName)}'
     exitCode: res.exitCode,
     message: res.message,
     leftovers,
+    freedByUninstallerBytes,
   };
 }
 

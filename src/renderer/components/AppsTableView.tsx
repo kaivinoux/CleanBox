@@ -3,9 +3,11 @@ import {
   FolderOpen,
   HardDrive,
   Info,
+  Layers,
   Search,
   Sparkles,
   Trash2,
+  Zap,
 } from "lucide-react";
 import { formatBytesLocalized, formatMessage } from "../../shared/i18n.js";
 import type { AppSource, InstalledApp } from "../../shared/types.js";
@@ -21,6 +23,7 @@ interface AppsTableViewProps {
   availableDrives: string[];
   onInspectApp: (app: InstalledApp) => void;
   onUninstallApp: (app: InstalledApp, mode: "quiet" | "interactive") => void;
+  onBatchUninstall: (apps: InstalledApp[]) => void;
 }
 
 function sourceBadgeLabel(source: AppSource): string {
@@ -33,6 +36,18 @@ function sourceBadgeLabel(source: AppSource): string {
       return "Store";
     case "steam":
       return "Steam";
+    case "epic":
+      return "Epic";
+    case "riot":
+      return "Riot";
+    case "gog":
+      return "GOG";
+    case "ubisoft":
+      return "Ubisoft";
+    case "ea":
+      return "EA";
+    case "battlenet":
+      return "Battle.net";
   }
 }
 
@@ -44,14 +59,17 @@ export function AppsTableView({
   availableDrives,
   onInspectApp,
   onUninstallApp,
+  onBatchUninstall,
 }: AppsTableViewProps) {
   const { lang, locale, t } = useI18n();
   const [search, setSearch] = useState("");
   const [sourceFilter, setSourceFilter] = useState<string>("all");
   const [onlyRecovered, setOnlyRecovered] = useState(false);
+  const [onlyStartup, setOnlyStartup] = useState(false);
   const [onlySafe, setOnlySafe] = useState(false);
   const [showSystem, setShowSystem] = useState(false);
   const [sortBy, setSortBy] = useState<SortMode>("size_desc");
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   const filteredApps = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -60,6 +78,7 @@ export function AppsTableView({
       if (selectedDrive !== "all" && app.drive !== selectedDrive) return false;
       if (sourceFilter !== "all" && app.source !== sourceFilter) return false;
       if (onlyRecovered && app.sizeAccuracy !== "recovered") return false;
+      if (onlyStartup && !app.runsAtStartup) return false;
       if (onlySafe && app.safetyLevel !== "safe") return false;
 
       if (q) {
@@ -90,7 +109,6 @@ export function AppsTableView({
         const db = b.installDate || "";
         return db.localeCompare(da);
       }
-      // activity_oldest: known oldest activity first, unknown last
       const ta = a.lastActivityIso ? Date.parse(a.lastActivityIso) : Number.MAX_SAFE_INTEGER;
       const tb = b.lastActivityIso ? Date.parse(b.lastActivityIso) : Number.MAX_SAFE_INTEGER;
       return ta - tb;
@@ -103,11 +121,48 @@ export function AppsTableView({
     selectedDrive,
     sourceFilter,
     onlyRecovered,
+    onlyStartup,
     onlySafe,
     showSystem,
     sortBy,
     locale,
   ]);
+
+  const selectableVisible = useMemo(
+    () => filteredApps.filter((a) => a.canUninstall),
+    [filteredApps],
+  );
+
+  const selectedApps = useMemo(
+    () => apps.filter((a) => selectedIds.has(a.id) && a.canUninstall),
+    [apps, selectedIds],
+  );
+
+  const selectedTotalBytes = useMemo(
+    () => selectedApps.reduce((sum, a) => sum + (a.totalSizeBytes ?? 0), 0),
+    [selectedApps],
+  );
+
+  const allVisibleSelected =
+    selectableVisible.length > 0 &&
+    selectableVisible.every((a) => selectedIds.has(a.id));
+
+  function toggleOne(id: string) {
+    const next = new Set(selectedIds);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setSelectedIds(next);
+  }
+
+  function toggleAllVisible(checked: boolean) {
+    const next = new Set(selectedIds);
+    if (checked) {
+      for (const a of selectableVisible) next.add(a.id);
+    } else {
+      for (const a of selectableVisible) next.delete(a.id);
+    }
+    setSelectedIds(next);
+  }
 
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
@@ -148,6 +203,12 @@ export function AppsTableView({
             <option value="msi">{t.filters.sourceMsi}</option>
             <option value="store">{t.filters.sourceStore}</option>
             <option value="steam">{t.filters.sourceSteam}</option>
+            <option value="epic">{t.filters.sourceEpic}</option>
+            <option value="riot">{t.filters.sourceRiot}</option>
+            <option value="gog">{t.filters.sourceGog}</option>
+            <option value="ubisoft">{t.filters.sourceUbisoft}</option>
+            <option value="ea">{t.filters.sourceEa}</option>
+            <option value="battlenet">{t.filters.sourceBattlenet}</option>
           </select>
 
           <select
@@ -180,6 +241,19 @@ export function AppsTableView({
           <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer select-none">
             <input
               type="checkbox"
+              checked={onlyStartup}
+              onChange={(e) => setOnlyStartup(e.target.checked)}
+              className="accent-amber-400"
+            />
+            <span className="inline-flex items-center gap-1">
+              <Zap className="w-3.5 h-3.5 text-amber-400" />
+              {t.filters.onlyStartup}
+            </span>
+          </label>
+
+          <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
               checked={onlySafe}
               onChange={(e) => setOnlySafe(e.target.checked)}
               className="accent-sky-500"
@@ -203,6 +277,40 @@ export function AppsTableView({
         </div>
       </div>
 
+      {/* Batch Action Bar */}
+      {selectedApps.length > 0 && (
+        <div className="p-3 rounded-xl bg-rose-950/35 border border-rose-800/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-medium text-rose-100 tabular-nums">
+            {formatMessage(t.batch.selectedSummary, {
+              count: selectedApps.length,
+              size: formatBytesLocalized(selectedTotalBytes, lang),
+            })}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-slate-200 cursor-pointer"
+            >
+              {t.batch.clearSelectionBtn}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onBatchUninstall(selectedApps);
+                setSelectedIds(new Set());
+              }}
+              className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {formatMessage(t.batch.uninstallSelectedBtn, {
+                count: selectedApps.length,
+              })}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* App rows */}
       {filteredApps.length === 0 ? (
         <div className="p-8 text-center rounded-xl bg-slate-950 border border-slate-800 space-y-1">
@@ -216,6 +324,15 @@ export function AppsTableView({
           <table className="w-full table-fixed text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-slate-800 text-slate-400">
+                <th className="py-2.5 pr-2 w-8">
+                  <input
+                    type="checkbox"
+                    aria-label={t.batch.selectVisibleAria}
+                    checked={allVisibleSelected}
+                    onChange={(e) => toggleAllVisible(e.target.checked)}
+                    className="accent-sky-500 cursor-pointer"
+                  />
+                </th>
                 <th className="py-2.5 pr-3 font-medium">{t.table.app}</th>
                 <th className="py-2.5 px-2 font-medium w-20 hidden sm:table-cell">{t.table.source}</th>
                 <th className="py-2.5 px-2 font-medium w-16 hidden md:table-cell">{t.table.drive}</th>
@@ -265,14 +382,41 @@ export function AppsTableView({
                     key={app.id}
                     className="hover:bg-slate-950/70 transition-colors"
                   >
+                    <td className="py-2.5 pr-2 align-middle">
+                      {app.canUninstall && (
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.has(app.id)}
+                          onChange={() => toggleOne(app.id)}
+                          className="accent-sky-500 cursor-pointer"
+                        />
+                      )}
+                    </td>
+
                     <td className="py-2.5 pr-3 min-w-0">
                       <button
                         type="button"
                         onClick={() => onInspectApp(app)}
                         className="text-left group cursor-pointer w-full min-w-0 block"
                       >
-                        <div className="font-semibold text-slate-100 group-hover:text-sky-400 truncate">
-                          {app.name}
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-semibold text-slate-100 group-hover:text-sky-400 truncate">
+                            {app.name}
+                          </span>
+                          {app.runsAtStartup && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-800/80 text-amber-300 text-[10px] font-medium inline-flex items-center gap-0.5 shrink-0">
+                              <Zap className="w-2.5 h-2.5" />
+                              {t.table.startupBadge}
+                            </span>
+                          )}
+                          {app.isSharedInstallDir && (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-950/60 border border-sky-800/80 text-sky-300 text-[10px] font-medium inline-flex items-center gap-0.5 shrink-0">
+                              <Layers className="w-2.5 h-2.5" />
+                              {formatMessage(t.table.sharedDirBadge, {
+                                count: app.sharedWithCount,
+                              })}
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-slate-400 truncate">
                           {app.publisher || t.table.unknownPublisher}

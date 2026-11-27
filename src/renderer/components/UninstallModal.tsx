@@ -14,12 +14,14 @@ import { useI18n } from "../i18n/I18nContext.js";
 interface UninstallModalProps {
   target: { app: InstalledApp; mode: "quiet" | "interactive" } | null;
   onClose: () => void;
+  onFreedBytes: (bytes: number) => void;
   onFinished: () => Promise<void>;
 }
 
 export function UninstallModal({
   target,
   onClose,
+  onFreedBytes,
   onFinished,
 }: UninstallModalProps) {
   const { lang, t } = useI18n();
@@ -43,6 +45,9 @@ export function UninstallModal({
     try {
       const res = await window.cleanbox.apps.uninstall(app, chosenMode);
       setOutcome(res);
+      if (res.freedByUninstallerBytes > 0) {
+        onFreedBytes(res.freedByUninstallerBytes);
+      }
       setSelectedLeftovers(new Set(res.leftovers.map((l) => l.path)));
       setPhase("result");
     } catch (err) {
@@ -54,6 +59,7 @@ export function UninstallModal({
         exitCode: null,
         message: err instanceof Error ? err.message : String(err),
         leftovers: [],
+        freedByUninstallerBytes: 0,
       });
       setPhase("result");
     }
@@ -63,7 +69,12 @@ export function UninstallModal({
     if (selectedLeftovers.size > 0) {
       setTrashing(true);
       try {
-        await window.cleanbox.system.trashPaths(Array.from(selectedLeftovers));
+        const res = await window.cleanbox.system.trashPaths(
+          Array.from(selectedLeftovers),
+        );
+        if (res.freedBytes > 0) {
+          onFreedBytes(res.freedBytes);
+        }
       } finally {
         setTrashing(false);
       }

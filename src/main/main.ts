@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, clipboard, ipcMain, shell } from "electron";
 import type { InstalledApp, ScanProgressEvent } from "../shared/types.js";
+import { loadCachedScan, saveCachedScan } from "./scanner/scanCache.js";
 import { scanWindowsPc } from "./scanner/windowsScanner.js";
 import {
   findLeftoversForApp,
@@ -62,11 +63,18 @@ async function boot(): Promise<void> {
   });
 
   await app.whenReady();
+  const userDataDir = app.getPath("userData");
+
+  ipcMain.handle("scanner:getCached", async () => {
+    return loadCachedScan(userDataDir);
+  });
 
   ipcMain.handle("scanner:scan", async () => {
-    return scanWindowsPc((ev: ScanProgressEvent) => {
+    const summary = await scanWindowsPc((ev: ScanProgressEvent) => {
       sendToUi("scan:progress", ev);
     });
+    await saveCachedScan(userDataDir, summary);
+    return summary;
   });
 
   ipcMain.handle(

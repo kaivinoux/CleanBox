@@ -10,6 +10,8 @@ import type {
 
 const api = {
   scanner: {
+    getCached: (): Promise<ScanSummary | null> =>
+      ipcRenderer.invoke("scanner:getCached"),
     scan: (): Promise<ScanSummary> => ipcRenderer.invoke("scanner:scan"),
     onProgress: (cb: (ev: ScanProgressEvent) => void) => {
       const listener = (_: unknown, ev: ScanProgressEvent) => cb(ev);

@@ -1,4 +1,14 @@
-export type AppSource = "win32" | "msi" | "store" | "steam";
+export type AppSource =
+  | "win32"
+  | "msi"
+  | "store"
+  | "steam"
+  | "epic"
+  | "riot"
+  | "gog"
+  | "ubisoft"
+  | "ea"
+  | "battlenet";
 
 export type SizeAccuracy = "measured" | "recovered" | "estimated" | "unknown";
 
@@ -10,6 +20,9 @@ export type InstallLocationSource =
   | "uninstall_string"
   | "display_icon"
   | "steam_manifest"
+  | "epic_manifest"
+  | "riot_manifest"
+  | "launcher_registry"
   | "program_files_match"
   | "appx_location";
 
@@ -29,6 +42,10 @@ export interface InstalledApp {
   drive: string | null;
   installLocation: string | null;
   installLocationSource: InstallLocationSource | null;
+  isSharedInstallDir: boolean;
+  sharedWithCount: number;
+  runsAtStartup: boolean;
+  startupCommand: string | null;
   uninstallString: string | null;
   quietUninstallString: string | null;
   appxFullName: string | null;
@@ -85,16 +102,18 @@ export interface ScanSummary {
   durationMs: number;
   recoveredSizeCount: number;
   totalMeasuredBytes: number;
+  fromCache?: boolean;
 }
 
 export interface UninstallOutcome {
   ok: boolean;
   appId: string;
   appName: string;
-  mode: "quiet" | "interactive" | "store" | "steam";
+  mode: "quiet" | "interactive" | "store" | "launcher";
   exitCode: number | null;
   message: string;
   leftovers: LeftoverCandidate[];
+  freedByUninstallerBytes: number;
 }
 
 export interface CleanupOutcome {

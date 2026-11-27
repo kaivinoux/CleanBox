@@ -5,12 +5,14 @@ import {
   Copy,
   FolderOpen,
   HardDrive,
+  Info,
   Search,
   ShieldAlert,
   Trash2,
   X,
+  Zap,
 } from "lucide-react";
-import { formatBytesLocalized } from "../../shared/i18n.js";
+import { formatBytesLocalized, formatMessage } from "../../shared/i18n.js";
 import type { InstalledApp, LeftoverCandidate } from "../../shared/types.js";
 import { useI18n } from "../i18n/I18nContext.js";
 
@@ -18,6 +20,7 @@ interface AppDetailsModalProps {
   app: InstalledApp | null;
   onClose: () => void;
   onUninstall: (app: InstalledApp, mode: "quiet" | "interactive") => void;
+  onFreedBytes: (bytes: number) => void;
   onLeftoversCleaned: () => Promise<void>;
 }
 
@@ -25,6 +28,7 @@ export function AppDetailsModal({
   app,
   onClose,
   onUninstall,
+  onFreedBytes,
   onLeftoversCleaned,
 }: AppDetailsModalProps) {
   const { lang, locale, t } = useI18n();
@@ -68,7 +72,10 @@ export function AppDetailsModal({
     if (selectedPaths.size === 0) return;
     setCleaningLeftovers(true);
     try {
-      await window.cleanbox.system.trashPaths(Array.from(selectedPaths));
+      const res = await window.cleanbox.system.trashPaths(Array.from(selectedPaths));
+      if (res.freedBytes > 0) {
+        onFreedBytes(res.freedBytes);
+      }
       await handleCheckLeftovers();
       await onLeftoversCleaned();
     } finally {
@@ -118,6 +125,17 @@ export function AppDetailsModal({
             </div>
           )}
 
+          {app.isSharedInstallDir && (
+            <div className="p-3 rounded-xl border bg-sky-950/40 border-sky-800/70 text-sky-200 flex items-start gap-2.5">
+              <Info className="w-4 h-4 shrink-0 mt-0.5 text-sky-400" />
+              <span>
+                {formatMessage(t.details.sharedDirWarning, {
+                  count: app.sharedWithCount,
+                })}
+              </span>
+            </div>
+          )}
+
           {/* Size breakdown grid */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <div className="p-3 rounded-xl bg-slate-950 border border-slate-800">
@@ -155,6 +173,27 @@ export function AppDetailsModal({
                 {app.drive || t.details.none}
               </span>
             </div>
+            <div className="px-3.5 py-2.5 flex justify-between gap-4">
+              <span className="text-slate-400 shrink-0">{t.details.startupLabel}</span>
+              <span className="text-right">
+                {app.runsAtStartup ? (
+                  <span className="inline-flex items-center gap-1 text-amber-300 font-medium">
+                    <Zap className="w-3.5 h-3.5" />
+                    {t.details.startupYes}
+                  </span>
+                ) : (
+                  <span className="text-slate-400">{t.details.startupNo}</span>
+                )}
+              </span>
+            </div>
+            {app.runsAtStartup && app.startupCommand && (
+              <div className="px-3.5 py-2.5 flex justify-between gap-4">
+                <span className="text-slate-400 shrink-0">Startup</span>
+                <span className="text-amber-200/90 font-mono text-[11px] break-all text-right">
+                  {app.startupCommand}
+                </span>
+              </div>
+            )}
             <div className="px-3.5 py-2.5 flex justify-between gap-4">
               <span className="text-slate-400 shrink-0">{t.details.installDir}</span>
               <span className="text-slate-200 font-mono text-[11px] break-all text-right">

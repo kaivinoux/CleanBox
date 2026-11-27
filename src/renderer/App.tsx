@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  Clock,
   FolderSearch,
   HardDrive,
   Languages,
   Layers,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
 } from "lucide-react";
 import {
   formatBytesLocalized,
@@ -21,6 +23,7 @@ import type {
 } from "../shared/types.js";
 import { AppDetailsModal } from "./components/AppDetailsModal.js";
 import { AppsTableView } from "./components/AppsTableView.js";
+import { BatchUninstallModal } from "./components/BatchUninstallModal.js";
 import { OrphansView } from "./components/OrphansView.js";
 import { PrivacyView } from "./components/PrivacyView.js";
 import { UninstallModal } from "./components/UninstallModal.js";
@@ -40,8 +43,16 @@ export default function App() {
     app: InstalledApp;
     mode: "quiet" | "interactive";
   } | null>(null);
+  const [batchApps, setBatchApps] = useState<InstalledApp[] | null>(null);
+  const [freedBytesSession, setFreedBytesSession] = useState(0);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [confirmOrphan, setConfirmOrphan] = useState<OrphanFolder | null>(null);
+
+  const addFreedBytes = useCallback((bytes: number) => {
+    if (bytes > 0) {
+      setFreedBytesSession((prev) => prev + bytes);
+    }
+  }, []);
 
   const runScan = useCallback(async () => {
     setScanning(true);
@@ -60,7 +71,21 @@ export default function App() {
     const unsub = window.cleanbox.scanner.onProgress((ev) => {
       setProgress(ev);
     });
-    runScan().catch(() => {});
+
+    // Load last cached local scan instantly; only auto-scan if no snapshot exists yet.
+    window.cleanbox.scanner
+      .getCached()
+      .then((cached) => {
+        if (cached) {
+          setSummary(cached);
+        } else {
+          return runScan();
+        }
+      })
+      .catch(() => {
+        runScan().catch(() => {});
+      });
+
     return () => {
       unsub();
     };
@@ -76,7 +101,8 @@ export default function App() {
   async function handleConfirmTrashOrphan(folder: OrphanFolder) {
     setConfirmOrphan(null);
     try {
-      await window.cleanbox.system.trashPaths([folder.path]);
+      const res = await window.cleanbox.system.trashPaths([folder.path]);
+      addFreedBytes(res.freedBytes);
       await runScan();
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : String(err));
@@ -103,8 +129,30 @@ export default function App() {
                   <ShieldCheck className="w-3 h-3" />
                   {t.app.localBadge}
                 </span>
+                {freedBytesSession > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-sky-950/70 border border-sky-700/80 text-sky-300 text-[11px] font-semibold inline-flex items-center gap-1 tabular-nums">
+                    <Sparkles className="w-3 h-3" />
+                    {formatMessage(t.app.freedHeaderBadge, {
+                      size: formatBytesLocalized(freedBytesSession, lang),
+                    })}
+                  </span>
+                )}
               </div>
-              <p className="text-xs text-slate-400 mt-0.5">{t.app.subtitle}</p>
+              <div className="flex items-center gap-2 flex-wrap text-xs text-slate-400 mt-0.5">
+                <span>{t.app.subtitle}</span>
+                {summary?.scannedAtIso && (
+                  <span className="inline-flex items-center gap-1 text-slate-300">
+                    · <Clock className="w-3 h-3 text-sky-400" />
+                    {formatMessage(t.app.lastScanAt, {
+                      date: new Date(summary.scannedAtIso).toLocaleString(locale, {
+                        dateStyle: "short",
+                        timeStyle: "short",
+                      }),
+                    })}
+                    {summary.fromCache ? ` (${t.app.cachedTag})` : ""}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
@@ -266,6 +314,12 @@ export default function App() {
                     {summary ? formatBytesLocalized(totalOrphanBytes, lang) : "—"}
                   </div>
                 </div>
+                <div className="col-span-2 p-2.5 rounded-xl bg-emerald-950/30 border border-emerald-800/70 flex items-center justify-between">
+                  <span className="text-emerald-200">{t.stats.freedSession}</span>
+                  <span className="text-sm font-bold text-emerald-400 tabular-nums">
+                    {formatBytesLocalized(freedBytesSession, lang)}
+                  </span>
+                </div>
               </div>
             </section>
 
@@ -345,6 +399,7 @@ export default function App() {
                 availableDrives={availableDrives}
                 onInspectApp={setInspectedApp}
                 onUninstallApp={(app, mode) => setUninstallTarget({ app, mode })}
+                onBatchUninstall={(selected) => setBatchApps(selected)}
               />
             )}
             {tab === "orphans" && (
@@ -365,12 +420,21 @@ export default function App() {
           setInspectedApp(null);
           setUninstallTarget({ app, mode });
         }}
+        onFreedBytes={addFreedBytes}
         onLeftoversCleaned={runScan}
       />
 
       <UninstallModal
         target={uninstallTarget}
         onClose={() => setUninstallTarget(null)}
+        onFreedBytes={addFreedBytes}
+        onFinished={runScan}
+      />
+
+      <BatchUninstallModal
+        apps={batchApps}
+        onClose={() => setBatchApps(null)}
+        onFreedBytes={addFreedBytes}
         onFinished={runScan}
       />
 

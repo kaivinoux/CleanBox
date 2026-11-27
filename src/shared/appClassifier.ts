@@ -41,6 +41,13 @@ const IGNORED_UNINSTALL_EXES = new Set([
   "control.exe",
 ]);
 
+export interface StartupEntry {
+  name: string;
+  command: string;
+  exePath: string | null;
+  source: string;
+}
+
 /**
  * Normalizes a Windows path for comparisons (lowercase, no trailing slash except drive root).
  */
@@ -91,7 +98,7 @@ export function isGenericSystemDir(
 ): boolean {
   if (!dirPath) return true;
   const norm = normalizeWinPath(dirPath);
-  if (!norm || norm.length <= 3) return true; // e.g., "c:\" or "d:\"
+  if (!norm || norm.length <= 3) return true;
   if (GENERIC_DIRS.has(norm)) return true;
 
   for (const extra of extraProtectedDirs) {
@@ -100,13 +107,10 @@ export function isGenericSystemDir(
     if (norm === normExtra) return true;
   }
 
-  // Also reject immediate user profile folder like C:\Users\kevin
   if (/^[a-z]:\\users\\[^\\]+$/i.test(norm)) return true;
-  // Reject ProgramData/AppData roots
   if (/^[a-z]:\\users\\[^\\]+\\appdata(\\(local|locallow|roaming))?$/i.test(norm)) {
     return true;
   }
-  // Reject Windows subdirectories
   for (const prefix of PROTECTED_SYSTEM_PREFIXES) {
     if (norm.includes(prefix)) return true;
   }
@@ -123,10 +127,8 @@ export function extractExecutablePath(command: string | null | undefined): strin
   let trimmed = command.trim();
   if (!trimmed) return null;
 
-  // Strip trailing icon resource index such as ",0" or ",-101"
   trimmed = trimmed.replace(/,\s*-?\d+\s*$/, "").trim();
 
-  // Quoted path: "C:\Program Files\App\unins000.exe" /SILENT
   if (trimmed.startsWith('"')) {
     const endQuote = trimmed.indexOf('"', 1);
     if (endQuote > 1) {
@@ -134,13 +136,11 @@ export function extractExecutablePath(command: string | null | undefined): strin
     }
   }
 
-  // Unquoted path containing .exe / .ico / .msi / .bat / .cmd
   const extMatch = trimmed.match(/^([a-zA-Z]:\\[^<>:"|?*]+?\.(?:exe|ico|bat|cmd|msi))(?:\s|$)/i);
   if (extMatch) {
     return extMatch[1].trim();
   }
 
-  // Fallback: raw path without arguments if it exists as a drive-rooted path
   if (/^[a-zA-Z]:\\/.test(trimmed) && !trimmed.includes(" --") && !trimmed.includes(" /")) {
     return trimmed;
   }
@@ -225,7 +225,6 @@ export function resolveCandidateInstallDirs(input: {
     const baseName = path.win32.basename(exePath).toLowerCase();
     if (IGNORED_UNINSTALL_EXES.has(baseName)) continue;
     const parent = path.win32.dirname(exePath);
-    // Avoid temp/uninstaller wrappers directly in Windows\Installer
     if (/\\windows\\installer/i.test(parent)) continue;
     pushDir(parent, "uninstall_string");
   }
@@ -304,7 +303,6 @@ export function isSafeFolderMatch(
   const appToken = normalizeMatchToken(appName);
   if (appToken.length >= 4 && !AMBIGUOUS_FOLDER_TOKENS.has(appToken)) {
     if (folderToken === appToken) return true;
-    // Allow prefix match when both tokens are sufficiently specific (e.g. "krita" vs "kritafoundation")
     if (
       Math.min(folderToken.length, appToken.length) >= 5 &&
       (appToken.startsWith(folderToken) || folderToken.startsWith(appToken))
@@ -317,7 +315,6 @@ export function isSafeFolderMatch(
     return false;
   }
 
-  // Publisher match only when the app name shares words and publisher isn't generic
   const pubToken = normalizeMatchToken(publisher);
   if (
     pubToken.length >= 6 &&
@@ -356,6 +353,128 @@ export function filterSharedVendorDataDirs<
       return folderToken === appToken;
     });
   }
+}
+
+/**
+ * Marks applications that share an identical install directory (e.g. Adobe Creative Cloud apps
+ * pointing to C:\Program Files\Adobe).
+ */
+export function markSharedInstallDirs<
+  T extends {
+    installLocation: string | null;
+    isSharedInstallDir: boolean;
+    sharedWithCount: number;
+  },
+>(items: T[]): void {
+  const dirCounts = new Map<string, number>();
+  for (const item of items) {
+    if (!item.installLocation) continue;
+    const norm = normalizeWinPath(item.installLocation);
+    dirCounts.set(norm, (dirCounts.get(norm) ?? 0) + 1);
+  }
+
+  for (const item of items) {
+    if (!item.installLocation) {
+      item.isSharedInstallDir = false;
+      item.sharedWithCount = 1;
+      continue;
+    }
+    const count = dirCounts.get(normalizeWinPath(item.installLocation)) ?? 1;
+    item.sharedWithCount = count;
+    item.isSharedInstallDir = count > 1;
+  }
+}
+
+/**
+ * Finds whether any Windows Startup entry belongs to a given installed app.
+ */
+export function matchStartupEntryToApp(
+  app: {
+    name: string;
+    publisher: string;
+    installLocation: string | null;
+    isSharedInstallDir?: boolean;
+  },
+  startupEntries: StartupEntry[],
+): StartupEntry | null {
+  const appInstallNorm = app.installLocation ? normalizeWinPath(app.installLocation) : null;
+  const appToken = normalizeMatchToken(app.name);
+
+  // 1. Exact path containment match (unless the install dir is shared by unrelated sibling apps)
+  if (appInstallNorm && !app.isSharedInstallDir) {
+    for (const entry of startupEntries) {
+      if (!entry.exePath) continue;
+      const exeNorm = normalizeWinPath(entry.exePath);
+      if (exeNorm.startsWith(`${appInstallNorm}\\`)) {
+        return entry;
+      }
+    }
+  }
+
+  // 2. Match by startup entry display name / exe name against app name
+  for (const entry of startupEntries) {
+    const entryNameToken = normalizeMatchToken(entry.name);
+    if (
+      entryNameToken.length >= 4 &&
+      appToken.length >= 4 &&
+      !AMBIGUOUS_FOLDER_TOKENS.has(entryNameToken) &&
+      (entryNameToken === appToken ||
+        (Math.min(entryNameToken.length, appToken.length) >= 6 &&
+          (appToken.startsWith(entryNameToken) || entryNameToken.startsWith(appToken))))
+    ) {
+      return entry;
+    }
+
+    if (entry.exePath && appInstallNorm && app.isSharedInstallDir) {
+      // For shared install directories, check if startup entry name matches app name specifically
+      const exeBase = normalizeMatchToken(
+        path.win32.basename(entry.exePath, path.win32.extname(entry.exePath)),
+      );
+      if (exeBase.length >= 5 && appToken.includes(exeBase)) {
+        return entry;
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Classifies registry uninstall entries from known game launchers into specific AppSource tags.
+ */
+export function detectLauncherSourceFromRegistry(
+  name: string,
+  publisher: string,
+  uninstallString: string | null,
+  installLocation: string | null,
+): AppSource | null {
+  const cmd = (uninstallString || "").toLowerCase();
+  const loc = (installLocation || "").toLowerCase();
+  const pub = publisher.toLowerCase();
+  const n = name.toLowerCase();
+
+  if (cmd.includes("steam://uninstall/")) return "steam";
+  if (cmd.includes("com.epicgames.launcher://") || loc.includes("\\epic games\\")) {
+    if (!n.includes("epic games launcher") && !n.includes("epic online services")) {
+      return "epic";
+    }
+  }
+  if (cmd.includes("riotclientservices.exe") || loc.includes("\\riot games\\")) {
+    if (!n.includes("riot client") && !n.includes("riot vanguard")) {
+      return "riot";
+    }
+  }
+  if (cmd.includes("galaxyclient") || loc.includes("\\gog galaxy\\games\\")) return "gog";
+  if (cmd.includes("uplay://") || cmd.includes("upc://") || loc.includes("\\ubisoft game launcher\\games\\")) {
+    return "ubisoft";
+  }
+  if (pub.includes("electronic arts") || loc.includes("\\ea games\\")) {
+    if (!n.includes("ea app")) return "ea";
+  }
+  if (cmd.includes("battle.net") || (pub.includes("blizzard") && !n.includes("battle.net"))) {
+    return "battlenet";
+  }
+  return null;
 }
 
 const SYSTEM_PATTERNS: Array<{ re: RegExp; noteKey: string }> = [

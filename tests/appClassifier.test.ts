@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyAppSafety,
+  detectLauncherSourceFromRegistry,
   extractDriveLetter,
   extractExecutablePath,
   extractMsiProductCode,
   filterSharedVendorDataDirs,
   isGenericSystemDir,
   isSafeFolderMatch,
+  markSharedInstallDirs,
+  matchStartupEntryToApp,
   parseWindowsInstallDate,
   resolveCandidateInstallDirs,
   splitCommandLine,
@@ -114,5 +117,65 @@ describe("appClassifier", () => {
     expect(items[0].matchedDataDirs).toEqual([]);
     expect(items[1].matchedDataDirs).toEqual([]);
     expect(items[2].matchedDataDirs).toEqual(["C:\\Users\\kevin\\AppData\\Roaming\\Discord"]);
+  });
+
+  it("marks shared install directories and matches startup entries accurately", () => {
+    const apps = [
+      {
+        name: "Adobe Premiere Pro 2026",
+        publisher: "Adobe Inc.",
+        installLocation: "C:\\Program Files\\Adobe",
+        isSharedInstallDir: false,
+        sharedWithCount: 1,
+      },
+      {
+        name: "Adobe Photoshop 2026",
+        publisher: "Adobe Inc.",
+        installLocation: "C:\\Program Files\\Adobe",
+        isSharedInstallDir: false,
+        sharedWithCount: 1,
+      },
+      {
+        name: "Corsair iCUE5 Software",
+        publisher: "Corsair",
+        installLocation: "C:\\Program Files\\Corsair\\Corsair iCUE5 Software",
+        isSharedInstallDir: false,
+        sharedWithCount: 1,
+      },
+    ];
+    markSharedInstallDirs(apps);
+    expect(apps[0].isSharedInstallDir).toBe(true);
+    expect(apps[0].sharedWithCount).toBe(2);
+    expect(apps[2].isSharedInstallDir).toBe(false);
+
+    const startup = [
+      {
+        name: "Corsair iCUE5 Software",
+        command: '"C:\\Program Files\\Corsair\\Corsair iCUE5 Software\\iCUE Launcher.exe" --autorun',
+        exePath: "C:\\Program Files\\Corsair\\Corsair iCUE5 Software\\iCUE Launcher.exe",
+        source: "HKLM Run",
+      },
+    ];
+    expect(matchStartupEntryToApp(apps[2], startup)?.name).toBe("Corsair iCUE5 Software");
+    expect(matchStartupEntryToApp(apps[0], startup)).toBeNull();
+  });
+
+  it("detects game launcher sources from registry hints", () => {
+    expect(
+      detectLauncherSourceFromRegistry(
+        "League of Legends",
+        "Riot Games",
+        '"C:\\Riot Games\\Riot Client\\RiotClientServices.exe" --uninstall-product=league_of_legends',
+        "C:\\Riot Games\\League of Legends",
+      ),
+    ).toBe("riot");
+    expect(
+      detectLauncherSourceFromRegistry(
+        "Epic Games Launcher",
+        "Epic Games",
+        "msiexec /x {123}",
+        "C:\\Program Files (x86)\\Epic Games\\Launcher",
+      ),
+    ).toBeNull();
   });
 });
