@@ -16,6 +16,8 @@ Application Windows **100 % locale et hors ligne** permettant d’analyser les l
 
 **Aucune publicité · Aucun compte · Aucune télémétrie · Aucune connexion réseau.**
 
+> **Signature de code :** Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). *(Intégration prête dans [SIGNING.md](SIGNING.md) ; tant que la signature n’est pas encore active sur une release, Windows Defender SmartScreen ou Smart App Control peuvent bloquer l’exécutable non signé — il est toujours possible de lancer l’app directement depuis les sources avec `npm.cmd start`.)*
+
 ### Pourquoi CleanBox ?
 
 Les Paramètres Windows affichent souvent une taille vide (`—`) car ils se contentent de lire la valeur `EstimatedSize` dans le Registre. CleanBox va plus loin en restant simple et transparent :
@@ -65,6 +67,8 @@ npm.cmd run dist:win
 A **100% local, offline** Windows application to inspect installed software, recover the **real disk size** and **exact drive** when Windows Settings shows missing info, and cleanly uninstall unwanted software (single or batch) with safe Recycle Bin leftover cleanup.
 
 **No ads · No account · No telemetry · Zero network connections.**
+
+> **Code Signing:** Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). *(Ready in [SIGNING.md](SIGNING.md); until signing is enabled on a release, Windows Defender SmartScreen or Smart App Control may block the unsigned executable — you can also run directly from source via `npm.cmd start`.)*
 
 ### Features
 
