@@ -1,0 +1,42 @@
+import { contextBridge, ipcRenderer } from "electron";
+import type {
+  CleanupOutcome,
+  InstalledApp,
+  LeftoverCandidate,
+  ScanProgressEvent,
+  ScanSummary,
+  UninstallOutcome,
+} from "../shared/types.js";
+
+const api = {
+  scanner: {
+    scan: (): Promise<ScanSummary> => ipcRenderer.invoke("scanner:scan"),
+    onProgress: (cb: (ev: ScanProgressEvent) => void) => {
+      const listener = (_: unknown, ev: ScanProgressEvent) => cb(ev);
+      ipcRenderer.on("scan:progress", listener);
+      return (): void => {
+        ipcRenderer.removeListener("scan:progress", listener);
+      };
+    },
+  },
+  apps: {
+    uninstall: (
+      app: InstalledApp,
+      mode: "quiet" | "interactive",
+    ): Promise<UninstallOutcome> =>
+      ipcRenderer.invoke("apps:uninstall", app, mode),
+    findLeftovers: (app: InstalledApp): Promise<LeftoverCandidate[]> =>
+      ipcRenderer.invoke("apps:findLeftovers", app),
+  },
+  system: {
+    openFolder: (targetPath: string): Promise<string> =>
+      ipcRenderer.invoke("system:openFolder", targetPath),
+    trashPaths: (paths: string[]): Promise<CleanupOutcome> =>
+      ipcRenderer.invoke("system:trashPaths", paths),
+    copyText: (text: string): Promise<void> =>
+      ipcRenderer.invoke("system:copyText", text),
+  },
+};
+
+contextBridge.exposeInMainWorld("cleanbox", api);
+export type CleanBoxApi = typeof api;

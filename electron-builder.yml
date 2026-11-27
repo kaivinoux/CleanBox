@@ -1,0 +1,23 @@
+appId: com.iaforeveryone.cleanbox
+productName: IA For EveryOne — CleanBox
+directories:
+  output: release/v0.1.0
+  buildResources: build
+files:
+  - dist/**
+  - dist-electron/**
+  - build/icon.png
+  - package.json
+asar: true
+win:
+  icon: build/icon.ico
+  target:
+    - target: zip
+      arch:
+        - x64
+  artifactName: IA-For-EveryOne-CleanBox-${version}-win.${ext}
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
