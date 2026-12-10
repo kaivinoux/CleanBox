@@ -3,6 +3,7 @@ import type {
   CleanupOutcome,
   InstalledApp,
   LeftoverCandidate,
+  ScanOptions,
   ScanProgressEvent,
   ScanSummary,
   UninstallOutcome,
@@ -12,7 +13,12 @@ const api = {
   scanner: {
     getCached: (): Promise<ScanSummary | null> =>
       ipcRenderer.invoke("scanner:getCached"),
-    scan: (): Promise<ScanSummary> => ipcRenderer.invoke("scanner:scan"),
+    getOptions: (): Promise<ScanOptions> =>
+      ipcRenderer.invoke("scanner:getOptions"),
+    saveOptions: (options: ScanOptions): Promise<ScanOptions> =>
+      ipcRenderer.invoke("scanner:saveOptions", options),
+    scan: (options?: ScanOptions): Promise<ScanSummary> =>
+      ipcRenderer.invoke("scanner:scan", options),
     onProgress: (cb: (ev: ScanProgressEvent) => void) => {
       const listener = (_: unknown, ev: ScanProgressEvent) => cb(ev);
       ipcRenderer.on("scan:progress", listener);
@@ -33,6 +39,8 @@ const api = {
   system: {
     openFolder: (targetPath: string): Promise<string> =>
       ipcRenderer.invoke("system:openFolder", targetPath),
+    pickFolder: (): Promise<string | null> =>
+      ipcRenderer.invoke("system:pickFolder"),
     trashPaths: (paths: string[]): Promise<CleanupOutcome> =>
       ipcRenderer.invoke("system:trashPaths", paths),
     copyText: (text: string): Promise<void> =>

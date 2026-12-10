@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  AlertTriangle,
   Clock,
   FolderSearch,
   HardDrive,
@@ -7,6 +8,7 @@ import {
   Layers,
   RefreshCw,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
 import {
@@ -15,9 +17,11 @@ import {
   SUPPORTED_LANGUAGES,
   type AppLanguage,
 } from "../shared/i18n.js";
+import { createDefaultScanOptions } from "../shared/scanOptions.js";
 import type {
   InstalledApp,
   OrphanFolder,
+  ScanOptions,
   ScanProgressEvent,
   ScanSummary,
 } from "../shared/types.js";
@@ -26,10 +30,11 @@ import { AppsTableView } from "./components/AppsTableView.js";
 import { BatchUninstallModal } from "./components/BatchUninstallModal.js";
 import { OrphansView } from "./components/OrphansView.js";
 import { PrivacyView } from "./components/PrivacyView.js";
+import { ScanConfigView } from "./components/ScanConfigView.js";
 import { UninstallModal } from "./components/UninstallModal.js";
 import { useI18n } from "./i18n/I18nContext.js";
 
-type TabId = "apps" | "orphans" | "privacy";
+type TabId = "apps" | "orphans" | "scanConfig" | "privacy";
 
 export default function App() {
   const { lang, locale, t, setLang } = useI18n();
@@ -46,7 +51,10 @@ export default function App() {
   const [batchApps, setBatchApps] = useState<InstalledApp[] | null>(null);
   const [freedBytesSession, setFreedBytesSession] = useState(0);
   const [bannerError, setBannerError] = useState<string | null>(null);
-  const [confirmOrphan, setConfirmOrphan] = useState<OrphanFolder | null>(null);
+  const [confirmOrphans, setConfirmOrphans] = useState<OrphanFolder[] | null>(null);
+  const [scanOptions, setScanOptions] = useState<ScanOptions>(() =>
+    createDefaultScanOptions(),
+  );
 
   const addFreedBytes = useCallback((bytes: number) => {
     if (bytes > 0) {
@@ -54,42 +62,52 @@ export default function App() {
     }
   }, []);
 
-  const runScan = useCallback(async () => {
-    setScanning(true);
-    setBannerError(null);
-    try {
-      const result = await window.cleanbox.scanner.scan();
-      setSummary(result);
-    } catch (err) {
-      setBannerError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setScanning(false);
-    }
+  const handleChangeOptions = useCallback((next: ScanOptions) => {
+    setScanOptions(next);
+    window.cleanbox.scanner.saveOptions(next).catch(() => {});
   }, []);
+
+  const runScanWith = useCallback(
+    async (optsToUse?: ScanOptions) => {
+      setScanning(true);
+      setBannerError(null);
+      try {
+        const result = await window.cleanbox.scanner.scan(optsToUse ?? scanOptions);
+        setSummary(result);
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setScanning(false);
+      }
+    },
+    [scanOptions],
+  );
+
+  const runScan = useCallback(() => runScanWith(), [runScanWith]);
 
   useEffect(() => {
     const unsub = window.cleanbox.scanner.onProgress((ev) => {
       setProgress(ev);
     });
 
-    // Load last cached local scan instantly; only auto-scan if no snapshot exists yet.
-    window.cleanbox.scanner
-      .getCached()
-      .then((cached) => {
-        if (cached) {
-          setSummary(cached);
-        } else {
-          return runScan();
-        }
-      })
-      .catch(() => {
-        runScan().catch(() => {});
-      });
+    Promise.all([
+      window.cleanbox.scanner.getOptions().catch(() => createDefaultScanOptions()),
+      window.cleanbox.scanner.getCached().catch(() => null),
+    ]).then(([loadedOpts, cached]) => {
+      setScanOptions(loadedOpts);
+      if (cached) {
+        setSummary(cached);
+      } else {
+        runScanWith(loadedOpts).catch(() => {});
+      }
+    });
 
     return () => {
       unsub();
     };
-  }, [runScan]);
+    // Initial boot load runs once; subsequent scans use runScanWith
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const apps = summary?.apps ?? [];
   const orphans = summary?.orphans ?? [];
@@ -98,15 +116,32 @@ export default function App() {
   const availableDrives = drives.map((d) => d.drive);
   const totalOrphanBytes = orphans.reduce((sum, o) => sum + o.sizeBytes, 0);
 
-  async function handleConfirmTrashOrphan(folder: OrphanFolder) {
-    setConfirmOrphan(null);
+  async function handleConfirmTrashOrphans(folders: OrphanFolder[]) {
+    setConfirmOrphans(null);
     try {
-      const res = await window.cleanbox.system.trashPaths([folder.path]);
+      const res = await window.cleanbox.system.trashPaths(folders.map((f) => f.path));
       addFreedBytes(res.freedBytes);
       await runScan();
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : String(err));
     }
+  }
+
+  async function handleIgnoreOrphan(folder: OrphanFolder) {
+    const next: ScanOptions = {
+      ...scanOptions,
+      excludedPaths: [...scanOptions.excludedPaths, folder.path],
+    };
+    const saved = await window.cleanbox.scanner.saveOptions(next);
+    setScanOptions(saved);
+    setSummary((prev) =>
+      prev
+        ? {
+            ...prev,
+            orphans: prev.orphans.filter((o) => o.id !== folder.id),
+          }
+        : prev,
+    );
   }
 
   return (
@@ -172,6 +207,19 @@ export default function App() {
                 ))}
               </select>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setTab("scanConfig")}
+              className={`text-xs px-3 py-2 rounded-lg border font-medium flex items-center gap-1.5 cursor-pointer ${
+                tab === "scanConfig"
+                  ? "bg-sky-950 border-sky-500 text-sky-200"
+                  : "bg-slate-950 border-slate-700 hover:bg-slate-800 text-slate-200"
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-sky-400" />
+              {t.app.configureBtn}
+            </button>
 
             <button
               type="button"
@@ -252,6 +300,21 @@ export default function App() {
                     {orphans.length}
                   </span>
                 )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTab("scanConfig")}
+                className={`w-full px-3 py-2.5 rounded-xl flex items-center justify-between cursor-pointer ${
+                  tab === "scanConfig"
+                    ? "bg-sky-500 text-slate-950 font-semibold"
+                    : "text-slate-300 hover:bg-slate-800"
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <SlidersHorizontal className="w-4 h-4" />
+                  {t.tabs.scanConfig}
+                </span>
               </button>
 
               <button
@@ -405,7 +468,22 @@ export default function App() {
             {tab === "orphans" && (
               <OrphansView
                 orphans={orphans}
-                onTrashOrphan={async (folder) => setConfirmOrphan(folder)}
+                onTrashOrphan={async (folder) => setConfirmOrphans([folder])}
+                onBatchTrashOrphans={async (folders) => setConfirmOrphans(folders)}
+                onIgnoreOrphan={handleIgnoreOrphan}
+                onOpenConfig={() => setTab("scanConfig")}
+              />
+            )}
+            {tab === "scanConfig" && (
+              <ScanConfigView
+                options={scanOptions}
+                availableDrives={availableDrives}
+                scanning={scanning}
+                onChangeOptions={handleChangeOptions}
+                onRunScan={() => {
+                  setTab(scanOptions.preset === "orphans_focus" ? "orphans" : "apps");
+                  runScan().catch(() => {});
+                }}
               />
             )}
             {tab === "privacy" && <PrivacyView />}
@@ -438,40 +516,76 @@ export default function App() {
         onFinished={runScan}
       />
 
-      {confirmOrphan && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl text-xs">
-            <p className="text-sm font-semibold text-slate-100">
-              {formatMessage(t.orphans.confirmTrash, {
-                name: confirmOrphan.name,
-                size: formatBytesLocalized(confirmOrphan.sizeBytes, lang),
-              })}
-            </p>
-            <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 font-mono text-[11px] text-slate-300 break-all">
-              {confirmOrphan.path}
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmOrphan(null)}
-                className="px-3.5 py-2 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-slate-200 cursor-pointer"
-              >
-                {t.uninstallModal.cancelBtn}
-              </button>
-              <button
-                type="button"
-                onClick={() => handleConfirmTrashOrphan(confirmOrphan)}
-                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer"
-              >
-                {t.orphans.moveToTrash}
-              </button>
+      {confirmOrphans && confirmOrphans.length > 0 && (() => {
+        const totalConfirmBytes = confirmOrphans.reduce((sum, f) => sum + f.sizeBytes, 0);
+        const cautionCount = confirmOrphans.filter(
+          (f) => f.confidence === "review" || f.recentlyActive,
+        ).length;
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg p-5 space-y-4 shadow-2xl text-xs">
+              <p className="text-sm font-semibold text-slate-100">
+                {confirmOrphans.length === 1
+                  ? formatMessage(t.orphans.confirmTrash, {
+                      name: confirmOrphans[0].name,
+                      size: formatBytesLocalized(confirmOrphans[0].sizeBytes, lang),
+                    })
+                  : formatMessage(t.orphans.confirmBatchTrash, {
+                      count: confirmOrphans.length,
+                      size: formatBytesLocalized(totalConfirmBytes, lang),
+                    })}
+              </p>
+
+              {cautionCount > 0 && (
+                <div className="p-3 rounded-xl bg-amber-950/50 border border-amber-700/80 text-amber-200 flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    {confirmOrphans.length === 1
+                      ? t.orphans.appDataCaution
+                      : formatMessage(t.orphans.appDataBatchCaution, {
+                          count: cautionCount,
+                        })}
+                  </span>
+                </div>
+              )}
+
+              <div className="max-h-48 overflow-y-auto space-y-1.5">
+                {confirmOrphans.map((folder) => (
+                  <div
+                    key={folder.id}
+                    className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 font-mono text-[11px] text-slate-300 break-all flex items-center justify-between gap-2"
+                  >
+                    <span className="truncate">{folder.path}</span>
+                    <span className="text-amber-300 shrink-0">
+                      {formatBytesLocalized(folder.sizeBytes, lang)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmOrphans(null)}
+                  className="px-3.5 py-2 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-slate-200 cursor-pointer"
+                >
+                  {t.uninstallModal.cancelBtn}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleConfirmTrashOrphans(confirmOrphans)}
+                  className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer"
+                >
+                  {t.orphans.moveToTrash}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Mobile Bottom Nav */}
-      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 grid grid-cols-3 text-[11px] font-medium">
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 grid grid-cols-4 text-[11px] font-medium">
         <button
           type="button"
           onClick={() => setTab("apps")}
@@ -491,6 +605,16 @@ export default function App() {
         >
           <FolderSearch className="w-4 h-4" />
           <span>{t.tabs.mobileOrphans}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab("scanConfig")}
+          className={`py-2.5 flex flex-col items-center gap-1 cursor-pointer ${
+            tab === "scanConfig" ? "text-sky-400 font-semibold" : "text-slate-400"
+          }`}
+        >
+          <SlidersHorizontal className="w-4 h-4" />
+          <span>{t.tabs.mobileScanConfig}</span>
         </button>
         <button
           type="button"

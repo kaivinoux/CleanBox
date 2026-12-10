@@ -76,15 +76,71 @@ export interface DriveInfo {
   measuredAppsBytes: number;
 }
 
+export type OrphanCategory =
+  | "program_files"
+  | "game_library"
+  | "appdata_local"
+  | "appdata_roaming"
+  | "programdata"
+  | "custom";
+
+export type OrphanConfidence = "high" | "review";
+
+export type OrphanReasonKey =
+  | "unlisted_program"
+  | "unlisted_game"
+  | "orphan_appdata_local"
+  | "orphan_appdata_roaming"
+  | "orphan_programdata"
+  | "custom_folder";
+
 export interface OrphanFolder {
   id: string;
   name: string;
   path: string;
   drive: string;
   parentLabel: string;
+  category: OrphanCategory;
+  confidence: OrphanConfidence;
+  recentlyActive: boolean;
+  reasonKey: OrphanReasonKey;
   sizeBytes: number;
   fileCount: number;
   lastModifiedIso: string | null;
+}
+
+export type ScanPresetId = "full" | "orphans_focus" | "quick_apps" | "custom";
+
+export interface ScanSourceOptions {
+  registryApps: boolean;
+  storeApps: boolean;
+  launchers: {
+    steam: boolean;
+    epic: boolean;
+    riot: boolean;
+    gog: boolean;
+    ubisoft: boolean;
+  };
+}
+
+export interface OrphanScopeOptions {
+  programFiles: boolean;
+  gameLibraries: boolean;
+  appDataLocal: boolean;
+  appDataRoaming: boolean;
+  programData: boolean;
+  customDirs: string[];
+}
+
+export interface ScanOptions {
+  preset: ScanPresetId;
+  sources: ScanSourceOptions;
+  includeStartupCheck: boolean;
+  measureAppSizes: boolean;
+  drives: string[];
+  orphanScopes: OrphanScopeOptions;
+  orphanMinSizeMb: number;
+  excludedPaths: string[];
 }
 
 export interface ScanProgressEvent {
@@ -103,6 +159,7 @@ export interface ScanSummary {
   recoveredSizeCount: number;
   totalMeasuredBytes: number;
   fromCache?: boolean;
+  appliedOptions?: ScanOptions;
 }
 
 export interface UninstallOutcome {

@@ -27,6 +27,11 @@ describe("i18n", () => {
     expect(Object.keys(fr.notes)).toEqual(Object.keys(en.notes));
     expect(Object.keys(fr.batch)).toEqual(Object.keys(en.batch));
     expect(Object.keys(fr.locationSources)).toEqual(Object.keys(en.locationSources));
+    expect(Object.keys(fr.orphans)).toEqual(Object.keys(en.orphans));
+    expect(Object.keys(fr.orphans.categories)).toEqual(Object.keys(en.orphans.categories));
+    expect(Object.keys(fr.orphans.reasons)).toEqual(Object.keys(en.orphans.reasons));
+    expect(Object.keys(fr.scanConfig)).toEqual(Object.keys(en.scanConfig));
+    expect(Object.keys(fr.scanConfig.presets)).toEqual(Object.keys(en.scanConfig.presets));
     expect(formatMessage(fr.uninstallModal.title, { name: "Krita" })).toBe(
       "Désinstaller Krita ?",
     );

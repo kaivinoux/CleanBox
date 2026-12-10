@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, clipboard, ipcMain, shell } from "electron";
-import type { InstalledApp, ScanProgressEvent } from "../shared/types.js";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from "electron";
+import type { InstalledApp, ScanOptions, ScanProgressEvent } from "../shared/types.js";
 import { loadCachedScan, saveCachedScan } from "./scanner/scanCache.js";
+import { loadScanOptions, saveScanOptions } from "./scanner/scanOptionsStore.js";
 import { scanWindowsPc } from "./scanner/windowsScanner.js";
 import {
   findLeftoversForApp,
@@ -69,12 +70,37 @@ async function boot(): Promise<void> {
     return loadCachedScan(userDataDir);
   });
 
-  ipcMain.handle("scanner:scan", async () => {
+  ipcMain.handle("scanner:getOptions", async () => {
+    return loadScanOptions(userDataDir);
+  });
+
+  ipcMain.handle("scanner:saveOptions", async (_, options: ScanOptions) => {
+    return saveScanOptions(userDataDir, options);
+  });
+
+  ipcMain.handle("scanner:scan", async (_, providedOptions?: ScanOptions) => {
+    const activeOptions = providedOptions
+      ? await saveScanOptions(userDataDir, providedOptions)
+      : await loadScanOptions(userDataDir);
     const summary = await scanWindowsPc((ev: ScanProgressEvent) => {
       sendToUi("scan:progress", ev);
-    });
+    }, activeOptions);
     await saveCachedScan(userDataDir, summary);
     return summary;
+  });
+
+  ipcMain.handle("system:pickFolder", async () => {
+    const res = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, {
+          properties: ["openDirectory"],
+        })
+      : await dialog.showOpenDialog({
+          properties: ["openDirectory"],
+        });
+    if (res.canceled || res.filePaths.length === 0) {
+      return null;
+    }
+    return res.filePaths[0];
   });
 
   ipcMain.handle(

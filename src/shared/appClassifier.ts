@@ -254,7 +254,7 @@ export function normalizeMatchToken(raw: string): string {
     .replace(/[^a-z0-9]/g, "");
 }
 
-const AMBIGUOUS_FOLDER_TOKENS = new Set([
+export const AMBIGUOUS_FOLDER_TOKENS = new Set([
   "app",
   "apps",
   "application",

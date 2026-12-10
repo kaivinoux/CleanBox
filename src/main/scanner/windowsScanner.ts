@@ -19,12 +19,23 @@ import {
   resolveCandidateInstallDirs,
   type StartupEntry,
 } from "../../shared/appClassifier.js";
+import {
+  type AppFingerprintInput,
+  buildInstalledAppFingerprints,
+  classifyOrphanConfidence,
+  evaluateOrphanCandidatePath,
+  isFolderRecentlyActive,
+  reasonKeyForCategory,
+} from "../../shared/orphanGuard.js";
+import { normalizeScanOptions } from "../../shared/scanOptions.js";
 import type {
   AppSource,
   DriveInfo,
   InstalledApp,
   InstallLocationSource,
+  OrphanCategory,
   OrphanFolder,
+  ScanOptions,
   ScanProgressEvent,
   ScanSummary,
   SizeAccuracy,
@@ -99,37 +110,6 @@ interface RawWindowsInventory {
   ubisoft?: RawUbisoftEntry[];
   steamPath?: string | null;
 }
-
-const ORPHAN_MIN_SIZE_BYTES = 25 * 1024 * 1024; // 25 MiB
-
-const IGNORED_ORPHAN_DIR_NAMES = new Set([
-  "common files",
-  "windowsapps",
-  "windows defender",
-  "windows defender advanced threat protection",
-  "windows mail",
-  "windows media player",
-  "windows multimedia platform",
-  "windows nt",
-  "windows photo viewer",
-  "windows portable devices",
-  "windows security",
-  "windows sidebar",
-  "windowsupdate",
-  "windowspowershell",
-  "internet explorer",
-  "modifiablewindowsapps",
-  "uninstall information",
-  "reference assemblies",
-  "msbuild",
-  "dotnet",
-  "microsoft.net",
-  "microsoft",
-  "microsoft update health tools",
-  "packagemanagement",
-  "powershell",
-  "application verifier",
-]);
 
 function makeAppId(seed: string): string {
   return crypto.createHash("sha1").update(seed).digest("hex").slice(0, 16);
@@ -357,12 +337,16 @@ function getEnvDirs() {
 
 /**
  * Performs a full 100% local scan of Windows applications, Store packages, game launchers
- * (Steam, Epic Games, Riot, GOG, Ubisoft), startup entries, shared folders, and disk sizes.
+ * (Steam, Epic Games, Riot, GOG, Ubisoft), startup entries, shared folders, and disk sizes,
+ * honoring user-selected ScanOptions and applying strict AppData/ProgramData guardrails.
  */
 export async function scanWindowsPc(
   onProgress?: (ev: ScanProgressEvent) => void,
+  providedOptions?: ScanOptions,
 ): Promise<ScanSummary> {
   const startedAt = Date.now();
+  const options = normalizeScanOptions(providedOptions);
+  const selectedDrivesSet = new Set(options.drives.map((d) => d.toUpperCase()));
   const envDirs = getEnvDirs();
   const extraProtectedDirs = [
     envDirs.programFiles,
@@ -372,6 +356,34 @@ export async function scanWindowsPc(
     envDirs.programData,
     envDirs.localPrograms,
   ].filter(Boolean);
+
+  const isSourceEnabled = (source: AppSource): boolean => {
+    switch (source) {
+      case "store":
+        return options.sources.storeApps;
+      case "steam":
+        return options.sources.launchers.steam;
+      case "epic":
+        return options.sources.launchers.epic;
+      case "riot":
+        return options.sources.launchers.riot;
+      case "gog":
+        return options.sources.launchers.gog;
+      case "ubisoft":
+        return options.sources.launchers.ubisoft;
+      case "win32":
+      case "msi":
+      case "ea":
+      case "battlenet":
+        return options.sources.registryApps;
+    }
+  };
+
+  const matchesDriveFilter = (drive: string | null): boolean => {
+    if (selectedDrivesSet.size === 0) return true;
+    if (!drive) return selectedDrivesSet.has("C:");
+    return selectedDrivesSet.has(drive.toUpperCase());
+  };
 
   onProgress?.({
     phase: "registry",
@@ -388,13 +400,22 @@ export async function scanWindowsPc(
   const rawGog = Array.isArray(inventory.gog) ? inventory.gog : [];
   const rawUbisoft = Array.isArray(inventory.ubisoft) ? inventory.ubisoft : [];
 
-  const startupEntries: StartupEntry[] = rawStartup
+  const startupEntries: StartupEntry[] = options.includeStartupCheck
+    ? rawStartup
+        .filter((s) => s.Name && s.Command)
+        .map((s) => ({
+          name: String(s.Name).trim(),
+          command: String(s.Command).trim(),
+          exePath: extractExecutablePath(String(s.Command)),
+          source: String(s.Source || "Run"),
+        }))
+    : [];
+
+  const allStartupFingerprints: AppFingerprintInput[] = rawStartup
     .filter((s) => s.Name && s.Command)
     .map((s) => ({
       name: String(s.Name).trim(),
-      command: String(s.Command).trim(),
-      exePath: extractExecutablePath(String(s.Command)),
-      source: String(s.Source || "Run"),
+      startupCommand: String(s.Command).trim(),
     }));
 
   onProgress?.({
@@ -456,16 +477,30 @@ export async function scanWindowsPc(
 
   const pendingApps: PendingApp[] = [];
   const seenRegKeys = new Set<string>();
+  const fingerprintInputs: AppFingerprintInput[] = [...allStartupFingerprints];
 
   for (const entry of rawReg) {
     const name = (entry.DisplayName || "").trim();
     if (!name) continue;
+    const publisherRaw = cleanPublisher(entry.Publisher);
+    const uninstallRaw = (entry.UninstallString || "").trim() || null;
+    const quietUninstallRaw = (entry.QuietUninstallString || "").trim() || null;
+
+    fingerprintInputs.push({
+      name,
+      publisher: publisherRaw,
+      installLocation: (entry.InstallLocation || entry.InnoAppPath || "").trim() || null,
+      uninstallString: uninstallRaw,
+      quietUninstallString: quietUninstallRaw,
+      displayIcon: (entry.DisplayIcon || "").trim() || null,
+    });
+
     if (entry.ParentKeyName && entry.ParentKeyName.trim().length > 0) continue;
 
     const version = (entry.DisplayVersion || "").trim();
-    const publisher = cleanPublisher(entry.Publisher);
-    const uninstallString = (entry.UninstallString || "").trim() || null;
-    const quietUninstallString = (entry.QuietUninstallString || "").trim() || null;
+    const publisher = publisherRaw;
+    const uninstallString = uninstallRaw;
+    const quietUninstallString = quietUninstallRaw;
     const isSystemComponent = entry.SystemComponent === 1;
 
     const dedupeKey = `${name.toLowerCase()}::${version.toLowerCase()}::${(uninstallString || "").toLowerCase()}`;
@@ -779,16 +814,53 @@ export async function scanWindowsPc(
     });
   }
 
+  // Register all matched data dirs & app fingerprints BEFORE filterSharedVendorDataDirs drops vendor roots
+  for (const item of pendingApps) {
+    fingerprintInputs.push({
+      name: item.name,
+      publisher: item.publisher,
+      installLocation: item.installLocation,
+      uninstallString: item.uninstallString,
+      quietUninstallString: item.quietUninstallString,
+      appxFamilyName: item.appxFamilyName,
+      matchedDataDirs: item.matchedDataDirs,
+    });
+  }
+  for (const pkg of rawAppx) {
+    const pkgName = (pkg.Name || "").trim();
+    if (!pkgName) continue;
+    fingerprintInputs.push({
+      name: formatAppxDisplayName(pkgName) || pkgName,
+      publisher: cleanPublisher(pkg.Publisher),
+      installLocation: (pkg.InstallLocation || "").trim() || null,
+      appxName: pkgName,
+      appxFamilyName: (pkg.PackageFamilyName || "").trim() || null,
+    });
+  }
+
   filterSharedVendorDataDirs(pendingApps);
   markSharedInstallDirs(pendingApps);
 
-  // Collect all unique directories to walk for apps + orphan candidates
-  const claimedPaths = new Set<string>();
+  const visiblePendingApps = pendingApps.filter((item) => {
+    if (!isSourceEnabled(item.source)) return false;
+    const appDrive =
+      extractDriveLetter(item.installLocation) ||
+      extractDriveLetter(item.uninstallString) ||
+      extractDriveLetter(item.matchedDataDirs[0]) ||
+      null;
+    return matchesDriveFilter(appDrive);
+  });
+
+  const fingerprints = buildInstalledAppFingerprints(
+    fingerprintInputs,
+    extraProtectedDirs,
+  );
+
   const appDirsToWalk: string[] = [];
   const seenAppWalkDirs = new Set<string>();
 
   const queueAppWalkDir = (dir: string | null) => {
-    if (!dir) return;
+    if (!dir || !options.measureAppSizes) return;
     if (/\\windowsapps\\/i.test(dir)) return;
     const norm = normalizeWinPath(dir);
     if (seenAppWalkDirs.has(norm)) return;
@@ -796,61 +868,119 @@ export async function scanWindowsPc(
     appDirsToWalk.push(dir);
   };
 
-  for (const item of pendingApps) {
+  for (const item of visiblePendingApps) {
     if (item.installLocation) {
       queueAppWalkDir(item.installLocation);
-      const norm = normalizeWinPath(item.installLocation);
-      claimedPaths.add(norm);
-      const parent = normalizeWinPath(path.win32.dirname(item.installLocation));
-      if (!isGenericSystemDir(parent, extraProtectedDirs)) {
-        claimedPaths.add(parent);
-      }
     }
     for (const d of item.matchedDataDirs) {
       queueAppWalkDir(d);
-      claimedPaths.add(normalizeWinPath(d));
     }
   }
 
-  const orphanSearchRoots: Array<{ dir: string; label: string }> = [
-    { dir: envDirs.programFiles, label: "Program Files" },
-    { dir: envDirs.programFilesX86, label: "Program Files (x86)" },
-  ];
-  if (envDirs.localPrograms) {
-    orphanSearchRoots.push({
-      dir: envDirs.localPrograms,
-      label: "AppData\\Local\\Programs",
-    });
+  const orphanSearchRoots: Array<{
+    dir: string;
+    label: string;
+    category: OrphanCategory;
+  }> = [];
+  const seenRootDirs = new Set<string>();
+
+  const addOrphanRoot = (
+    dir: string | null | undefined,
+    label: string,
+    category: OrphanCategory,
+  ) => {
+    if (!dir) return;
+    const norm = normalizeWinPath(dir);
+    if (!norm || seenRootDirs.has(norm)) return;
+    const rootDrive = extractDriveLetter(dir) || "C:";
+    if (!matchesDriveFilter(rootDrive)) return;
+    seenRootDirs.add(norm);
+    orphanSearchRoots.push({ dir, label, category });
+  };
+
+  if (options.orphanScopes.programFiles) {
+    addOrphanRoot(envDirs.programFiles, "Program Files", "program_files");
+    addOrphanRoot(envDirs.programFilesX86, "Program Files (x86)", "program_files");
+    addOrphanRoot(envDirs.localPrograms, "AppData\\Local\\Programs", "program_files");
   }
 
-  for (const d of rawDrives) {
-    const dev = (d.DeviceID || "").toUpperCase();
-    if (!dev || dev === "C:") continue;
-    for (const sub of ["Games", "Jeux", "Program Files", "Apps"]) {
-      const candidate = `${dev}\\${sub}`;
-      if (fs.existsSync(candidate)) {
-        orphanSearchRoots.push({ dir: candidate, label: `${dev}\\${sub}` });
+  if (options.orphanScopes.gameLibraries) {
+    for (const d of rawDrives) {
+      const dev = (d.DeviceID || "").toUpperCase();
+      if (!dev || dev === "C:") continue;
+      for (const sub of ["Games", "Jeux", "Program Files", "Apps"]) {
+        const candidate = `${dev}\\${sub}`;
+        if (fs.existsSync(candidate)) {
+          addOrphanRoot(candidate, `${dev}\\${sub}`, "game_library");
+        }
       }
     }
   }
 
-  const candidateOrphans: Array<{ name: string; path: string; label: string }> = [];
+  if (options.orphanScopes.appDataLocal) {
+    addOrphanRoot(envDirs.localAppData, "AppData\\Local", "appdata_local");
+  }
+
+  if (options.orphanScopes.appDataRoaming) {
+    addOrphanRoot(envDirs.roamingAppData, "AppData\\Roaming", "appdata_roaming");
+  }
+
+  if (options.orphanScopes.programData) {
+    addOrphanRoot(envDirs.programData, "ProgramData", "programdata");
+  }
+
+  for (const customDir of options.orphanScopes.customDirs) {
+    if (isGenericSystemDir(customDir, extraProtectedDirs)) continue;
+    if (!fs.existsSync(customDir)) continue;
+    addOrphanRoot(customDir, customDir, "custom");
+  }
+
+  const cachedSubdirLists = new Map<string, Array<{ name: string; path: string }>>([
+    [normalizeWinPath(envDirs.programFiles), pfSubdirs],
+    [normalizeWinPath(envDirs.programFilesX86), pf86Subdirs],
+    [normalizeWinPath(envDirs.programData), progDataSubdirs],
+  ]);
+  if (envDirs.localPrograms) {
+    cachedSubdirLists.set(normalizeWinPath(envDirs.localPrograms), localProgSubdirs);
+  }
+  if (envDirs.roamingAppData) {
+    cachedSubdirLists.set(normalizeWinPath(envDirs.roamingAppData), roamingSubdirs);
+  }
+  if (envDirs.localAppData) {
+    cachedSubdirLists.set(normalizeWinPath(envDirs.localAppData), localSubdirs);
+  }
+
+  const candidateOrphans: Array<{
+    name: string;
+    path: string;
+    label: string;
+    category: OrphanCategory;
+  }> = [];
   const seenOrphanPaths = new Set<string>();
 
   for (const root of orphanSearchRoots) {
-    const subdirs = await listImmediateSubdirs(root.dir);
+    const normRoot = normalizeWinPath(root.dir);
+    const subdirs =
+      cachedSubdirLists.get(normRoot) ?? (await listImmediateSubdirs(root.dir));
     for (const sub of subdirs) {
-      const lowerName = sub.name.toLowerCase();
-      if (IGNORED_ORPHAN_DIR_NAMES.has(lowerName)) continue;
-      if (lowerName.startsWith("windows")) continue;
       const norm = normalizeWinPath(sub.path);
-      if (claimedPaths.has(norm) || seenOrphanPaths.has(norm)) continue;
-      const hasClaimedChild = Array.from(claimedPaths).some((claimed) =>
-        claimed.startsWith(`${norm}\\`),
-      );
-      if (hasClaimedChild) continue;
+      if (seenOrphanPaths.has(norm)) continue;
+      const verdict = evaluateOrphanCandidatePath({
+        name: sub.name,
+        fullPath: sub.path,
+        category: root.category,
+        fingerprints,
+        excludedPaths: options.excludedPaths,
+        extraProtectedDirs,
+      });
+      if (!verdict.allowed) continue;
       seenOrphanPaths.add(norm);
-      candidateOrphans.push({ name: sub.name, path: sub.path, label: root.label });
+      candidateOrphans.push({
+        name: sub.name,
+        path: sub.path,
+        label: root.label,
+        category: root.category,
+      });
     }
   }
 
@@ -858,25 +988,28 @@ export async function scanWindowsPc(
     new Set([...appDirsToWalk, ...candidateOrphans.map((o) => o.path)]),
   );
 
-  onProgress?.({
-    phase: "sizing",
-    current: 30,
-    total: 100,
-    message: `Measuring real disk size across ${allDirsToMeasure.length} folders...`,
-  });
+  let walkResults = new Map<string, DirectoryWalkStats>();
+  if (allDirsToMeasure.length > 0) {
+    onProgress?.({
+      phase: "sizing",
+      current: 30,
+      total: 100,
+      message: `Measuring real disk size across ${allDirsToMeasure.length} folders...`,
+    });
 
-  const walkResults = await measureDirectoriesBatch(
-    allDirsToMeasure,
-    (done, total) => {
-      const pct = 30 + Math.round((done / Math.max(1, total)) * 65);
-      onProgress?.({
-        phase: "sizing",
-        current: pct,
-        total: 100,
-        message: `Measured ${done} / ${total} folders...`,
-      });
-    },
-  );
+    walkResults = await measureDirectoriesBatch(
+      allDirsToMeasure,
+      (done, total) => {
+        const pct = 30 + Math.round((done / Math.max(1, total)) * 65);
+        onProgress?.({
+          phase: "sizing",
+          current: pct,
+          total: 100,
+          message: `Measured ${done} / ${total} folders...`,
+        });
+      },
+    );
+  }
 
   const getStats = (dir: string): DirectoryWalkStats | undefined =>
     walkResults.get(dir.toLowerCase());
@@ -887,7 +1020,7 @@ export async function scanWindowsPc(
     const gSize = gStats?.accessible && gStats.sizeBytes > 0 ? gStats.sizeBytes : 0;
     if (gSize === 0) continue;
     const normGame = normalizeWinPath(g.installDir);
-    for (const item of pendingApps) {
+    for (const item of visiblePendingApps) {
       if (item.source === "steam" || !item.installLocation) continue;
       if (item.name.toLowerCase() !== "steam") continue;
       const normClient = normalizeWinPath(item.installLocation);
@@ -897,7 +1030,7 @@ export async function scanWindowsPc(
     }
   }
 
-  const apps: InstalledApp[] = pendingApps.map((item) => {
+  const apps: InstalledApp[] = visiblePendingApps.map((item) => {
     const diskStats = item.installLocation ? getStats(item.installLocation) : undefined;
 
     let appDataSizeBytes = 0;
@@ -1022,16 +1155,23 @@ export async function scanWindowsPc(
     message: "Finalizing unlisted heavy folders & drive summary...",
   });
 
+  const minOrphanBytes = Math.max(1, options.orphanMinSizeMb) * 1024 * 1024;
+  const nowMs = Date.now();
   const orphans: OrphanFolder[] = [];
   for (const cand of candidateOrphans) {
     const st = getStats(cand.path);
-    if (!st?.accessible || st.sizeBytes < ORPHAN_MIN_SIZE_BYTES) continue;
+    if (!st?.accessible || st.sizeBytes < minOrphanBytes) continue;
+    const recentlyActive = isFolderRecentlyActive(st.lastModifiedMs, nowMs);
     orphans.push({
       id: makeAppId(`orphan::${normalizeWinPath(cand.path)}`),
       name: cand.name,
       path: cand.path,
       drive: extractDriveLetter(cand.path) || "C:",
       parentLabel: cand.label,
+      category: cand.category,
+      confidence: classifyOrphanConfidence(cand.category, recentlyActive),
+      recentlyActive,
+      reasonKey: reasonKeyForCategory(cand.category),
       sizeBytes: st.sizeBytes,
       fileCount: st.fileCount,
       lastModifiedIso: st.lastModifiedMs > 0 ? new Date(st.lastModifiedMs).toISOString() : null,
@@ -1126,5 +1266,6 @@ export async function scanWindowsPc(
     recoveredSizeCount,
     totalMeasuredBytes,
     fromCache: false,
+    appliedOptions: options,
   };
 }

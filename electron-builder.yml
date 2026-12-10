@@ -1,21 +1,35 @@
 appId: com.iaforeveryone.cleanbox
 productName: IA For EveryOne — CleanBox
 directories:
-  output: release/v0.2.0
+  output: release/v${version}
   buildResources: build
 files:
   - dist/**
   - dist-electron/**
   - build/icon.png
+  - build/icon.ico
   - package.json
 asar: true
 win:
   icon: build/icon.ico
   target:
+    - target: nsis
+      arch:
+        - x64
     - target: zip
       arch:
         - x64
   artifactName: IA-For-EveryOne-CleanBox-${version}-win.${ext}
+appx:
+  identityName: KvinG.AIForEveryOneCleanBox
+  publisher: CN=553B6834-CD38-44B8-BC8C-2FA41E15BBED
+  publisherDisplayName: Kévin G.
+  applicationId: AIForEveryOneCleanBox
+  displayName: AI For EveryOne — CleanBox
+  backgroundColor: "#020617"
+  languages:
+    - en-US
+    - fr-FR
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true

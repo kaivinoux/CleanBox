@@ -31,7 +31,10 @@ Les Paramètres Windows affichent souvent une taille vide (`—`) car ils se con
    - **Statut de prudence :** *Appli standard*, *À vérifier*, *Composant système* (runtimes C++, .NET, WebView2, pilotes).
 5. **Désinstallation simple ou groupée & compteur de session :**
    - Lance le désinstalleur officiel (unitaire ou en chaîne par sélection multiple), détecte les dossiers résiduels après coup et propose de les envoyer dans la **Corbeille Windows**.
-   - Affiche en direct l’**Espace libéré (session)** et un onglet **Dossiers lourds & portables** (`>= 25 Mo`).
+   - Affiche en direct l’**Espace libéré (session)** et un onglet **Orphelins & restes**.
+6. **Analyse personnalisable (« Quoi analyser ») & restes `AppData` / `ProgramData` (`v0.3.0`) :**
+   - **Choix complet type CCleaner :** profils rapides (*Complet*, *Chasse aux restes*, *Inventaire applis*), cases par source (Win32/MSI, Store, Steam, Epic, Riot, GOG, Ubisoft), démarrage, calcul de taille, disques ciblés, seuil minimum réglable (`5` à `250 Mo`) et dossiers personnalisés.
+   - **Orphelins `AppData\Local`, `AppData\Roaming` & `ProgramData` :** repère les gros dossiers abandonnés d'anciennes applis désinstallées avant CleanBox, avec garde-fous stricts (protège Windows, pilotes, SDK, coffres et éditeurs installés), badge d'activité `< 14 j`, exclusion en 1 clic (**Ignorer**) et mise à la Corbeille groupée.
 
 ### Commandes de développement & packaging
 
@@ -41,7 +44,8 @@ Les Paramètres Windows affichent souvent une taille vide (`—`) car ils se con
 # Installer les dépendances
 npm.cmd install
 
-# Lancer les tests unitaires
+# Vérifier les types TypeScript & lancer les tests unitaires
+npm.cmd run typecheck
 npm.cmd test
 
 # Compiler le backend Electron et l'interface React
@@ -50,8 +54,9 @@ npm.cmd run build
 # Lancer l'application en local
 npm.cmd start
 
-# Générer le package Windows (.zip) dans release/
+# Générer les installeurs Windows (.exe / .zip) ou le package Microsoft Store (.appx) dans release/
 npm.cmd run dist:win
+npm.cmd run dist:store
 ```
 
 ### Confidentialité
@@ -79,16 +84,21 @@ A **100% local, offline** Windows application to inspect installed software, rec
    - **Startup badge:** read-only detection of apps registered to launch at Windows startup (`Run` keys & Startup folder).
    - **Shared folder badge:** highlights apps sharing a single directory (e.g. Adobe Creative Cloud) to avoid double counting and protect sibling apps during cleanup.
    - **Safety status:** *Standard app*, *Review first*, *System component* with built-in explanations.
-5. **Single & Batch Uninstall + Session Freed Counter:** runs official uninstallers sequentially for multi-selected apps, merges detected leftovers, moves confirmed folders (or unlisted `>= 25 MB` portable folders) to the **Windows Recycle Bin**, and tracks total **Freed space (session)**.
+5. **Single & Batch Uninstall + Session Freed Counter:** runs official uninstallers sequentially for multi-selected apps, merges detected leftovers, moves confirmed folders to the **Windows Recycle Bin**, and tracks total **Freed space (session)**.
+6. **Custom Scan Setup & `AppData` / `ProgramData` Orphan Cleanup (`v0.3.0`):**
+   - **CCleaner-style granular analyzer:** 1-click scan presets (*Full*, *Leftover Hunt*, *Apps Only*), per-source toggles (Win32/MSI, Store, Steam, Epic, Riot, GOG, Ubisoft), startup check, drive filters, custom folders picker, adjustable minimum size threshold (`5–250 MB`), and persistent allowlist exclusions.
+   - **Guarded `AppData\Local`, `AppData\Roaming` & `ProgramData` detection:** surfaces heavy leftovers from long-removed software using strict allowlists for Windows, runtimes, sensitive vaults, and installed vendors/publishers, with `< 14d` activity warnings and batch Recycle Bin cleanup.
 
 ### Development & Build Commands
 
 ```powershell
 npm.cmd install
+npm.cmd run typecheck
 npm.cmd test
 npm.cmd run build
 npm.cmd start
 npm.cmd run dist:win
+npm.cmd run dist:store
 ```
 
 ### Privacy & License
